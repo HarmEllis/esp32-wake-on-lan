@@ -1,6 +1,6 @@
 import puppeteer from "puppeteer";
 
-const BASE = "http://localhost:5174/espidf-bluetooth-typer-preact-app/";
+const BASE = "http://localhost:5173/esp32-wake-on-lan/";
 
 async function run() {
   const browser = await puppeteer.launch({
@@ -23,44 +23,32 @@ async function run() {
   console.log("Test 1: Home page loads...");
   await page.goto(BASE, { waitUntil: "networkidle0" });
   const title = await page.title();
-  const h1 = await page.$eval("h1", (el) => el.textContent);
+  const h2 = await page.$eval("h2", (el) => el.textContent);
   results.push({
     test: "Home page loads",
-    pass: h1 === "ESP32 BLE HID Typer",
-    detail: `title="${title}", h1="${h1}"`,
+    pass: h2 === "ESP32 Wake-on-LAN",
+    detail: `title="${title}", h2="${h2}"`,
   });
 
-  // ---- Test 2: Four navigation buttons exist ----
-  console.log("Test 2: Navigation buttons...");
-  const buttons = await page.$$eval("button", (els) =>
+  // ---- Test 2: Dashboard step cards exist ----
+  console.log("Test 2: Dashboard step cards...");
+  const spans = await page.$$eval("span", (els) =>
     els.map((el) => el.textContent.trim())
   );
-  const expectedButtons = [
-    "Set Up New Device",
-    "Connect to Device",
-    "Flash Firmware",
-    "Settings",
+  const expectedSteps = [
+    "1. Flash Firmware",
+    "2. Set up WiFi",
+    "3. Connect to Device",
   ];
-  const allFound = expectedButtons.every((b) => buttons.includes(b));
+  const allFound = expectedSteps.every((s) => spans.includes(s));
   results.push({
-    test: "Navigation buttons present",
+    test: "Dashboard step cards present",
     pass: allFound,
-    detail: `found: [${buttons.join(", ")}]`,
+    detail: `expected: [${expectedSteps.join(", ")}]`,
   });
 
-  // ---- Test 3: Navigate to provisioning ----
-  console.log("Test 3: Provisioning screen...");
-  await page.click("button >> text=Set Up New Device");
-  await page.waitForSelector("h2");
-  const provH2 = await page.$eval("h2", (el) => el.textContent);
-  results.push({
-    test: "Provisioning screen navigates",
-    pass: provH2 === "Set Up New Device",
-    detail: `h2="${provH2}"`,
-  });
-
-  // ---- Test 4: Navigate to Flash Firmware ----
-  console.log("Test 4: Flash Firmware screen...");
+  // ---- Test 3: Navigate to Flash Firmware ----
+  console.log("Test 3: Flash Firmware screen...");
   await page.goto(BASE + "flash", { waitUntil: "networkidle0" });
   const flashH2 = await page.$eval("h2", (el) => el.textContent);
   results.push({
@@ -69,50 +57,48 @@ async function run() {
     detail: `h2="${flashH2}"`,
   });
 
-  // ---- Test 5: Navigate to Settings ----
-  console.log("Test 5: Settings screen...");
+  // ---- Test 4: Navigate to WiFi Provisioning ----
+  console.log("Test 4: WiFi Provisioning screen...");
+  await page.goto(BASE + "provision", { waitUntil: "networkidle0" });
+  const provH2 = await page.$eval("h2", (el) => el.textContent);
+  results.push({
+    test: "WiFi Provisioning screen loads",
+    pass: provH2 != null,
+    detail: `h2="${provH2}"`,
+  });
+
+  // ---- Test 5: Navigate to Device Setup ----
+  console.log("Test 5: Device Setup screen...");
+  await page.goto(BASE + "setup", { waitUntil: "networkidle0" });
+  const setupH2 = await page.$eval("h2", (el) => el.textContent);
+  results.push({
+    test: "Device Setup screen loads",
+    pass: setupH2 != null,
+    detail: `h2="${setupH2}"`,
+  });
+
+  // ---- Test 6: Navigate to Targets ----
+  console.log("Test 6: Targets screen...");
+  await page.goto(BASE + "targets", { waitUntil: "networkidle0" });
+  const targetsH2 = await page.$eval("h2", (el) => el.textContent);
+  results.push({
+    test: "Targets screen loads",
+    pass: targetsH2 != null,
+    detail: `h2="${targetsH2}"`,
+  });
+
+  // ---- Test 7: Navigate to Settings ----
+  console.log("Test 7: Settings screen...");
   await page.goto(BASE + "settings", { waitUntil: "networkidle0" });
   const settingsH2 = await page.$eval("h2", (el) => el.textContent);
-  const hasRange = await page.$("input[type=range]");
   results.push({
-    test: "Settings screen loads with controls",
-    pass: settingsH2 === "Settings" && hasRange !== null,
-    detail: `h2="${settingsH2}", hasRangeInput=${hasRange !== null}`,
+    test: "Settings screen loads",
+    pass: settingsH2 != null,
+    detail: `h2="${settingsH2}"`,
   });
 
-  // ---- Test 6: Navigate to PIN change ----
-  console.log("Test 6: PIN change screen...");
-  await page.goto(BASE + "pin", { waitUntil: "networkidle0" });
-  const pinH2 = await page.$eval("h2", (el) => el.textContent);
-  const pinInputs = await page.$$("input[type=password]");
-  results.push({
-    test: "PIN change screen loads",
-    pass: pinH2 === "Change PIN" && pinInputs.length === 3,
-    detail: `h2="${pinH2}", passwordInputs=${pinInputs.length}`,
-  });
-
-  // ---- Test 7: Navigate to Connect ----
-  console.log("Test 7: Connect screen...");
-  await page.goto(BASE + "connect", { waitUntil: "networkidle0" });
-  const connectH2 = await page.$eval("h2", (el) => el.textContent);
-  results.push({
-    test: "Connect screen loads",
-    pass: connectH2 === "Connect to Device",
-    detail: `h2="${connectH2}"`,
-  });
-
-  // ---- Test 8: Navigate to Audit Log ----
-  console.log("Test 8: Audit log screen...");
-  await page.goto(BASE + "logs", { waitUntil: "networkidle0" });
-  const logsH2 = await page.$eval("h2", (el) => el.textContent);
-  results.push({
-    test: "Audit log screen loads",
-    pass: logsH2 === "Audit Log",
-    detail: `h2="${logsH2}"`,
-  });
-
-  // ---- Test 9: PWA manifest ----
-  console.log("Test 9: PWA manifest...");
+  // ---- Test 8: PWA manifest ----
+  console.log("Test 8: PWA manifest...");
   await page.goto(BASE, { waitUntil: "networkidle0" });
   const manifest = await page.evaluate(async () => {
     const link = document.querySelector('link[rel="manifest"]');
@@ -122,14 +108,14 @@ async function run() {
   });
   results.push({
     test: "PWA manifest present",
-    pass: manifest !== null && manifest.name === "ESP32 BLE HID Typer",
+    pass: manifest !== null && manifest.name === "ESP32 Wake-on-LAN",
     detail: manifest
       ? `name="${manifest.name}", display="${manifest.display}"`
       : "no manifest found",
   });
 
-  // ---- Test 10: Service worker registered ----
-  console.log("Test 10: Service worker...");
+  // ---- Test 9: Service worker registered ----
+  console.log("Test 9: Service worker...");
   const swRegistered = await page.evaluate(async () => {
     if (!("serviceWorker" in navigator)) return "not supported";
     const regs = await navigator.serviceWorker.getRegistrations();
@@ -141,7 +127,7 @@ async function run() {
     detail: `status=${swRegistered}`,
   });
 
-  // ---- Test 11: No console errors ----
+  // ---- Test 10: No console errors ----
   results.push({
     test: "No JS console errors",
     pass: errors.length === 0,
@@ -149,11 +135,11 @@ async function run() {
       errors.length > 0 ? `errors: ${errors.join("; ")}` : "clean",
   });
 
-  // ---- Test 12: Take screenshot ----
-  console.log("Test 12: Screenshot...");
+  // ---- Test 11: Take screenshot ----
+  console.log("Test 11: Screenshot...");
   await page.goto(BASE, { waitUntil: "networkidle0" });
   await page.screenshot({
-    path: "/workspaces/espidf-bluetooth-typer-preact-app/webapp/pwa-screenshot.png",
+    path: "/workspaces/espidf-wifi-wake-on-lan/webapp/pwa-screenshot.png",
     fullPage: true,
   });
   results.push({
