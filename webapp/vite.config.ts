@@ -29,5 +29,5 @@ export default defineConfig({
       },
     }),
   ],
-  base: "/espidf-wifi-wake-on-lan/",
+  base: "/esp32-wake-on-lan/",
 });
