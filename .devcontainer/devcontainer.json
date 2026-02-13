@@ -1,5 +1,5 @@
 {
-  "name": "ESP32 BLE HID Typer",
+  "name": "ESP32 Wifi Wake-on-LAN",
   "build": {
     "dockerfile": "Dockerfile"
   },

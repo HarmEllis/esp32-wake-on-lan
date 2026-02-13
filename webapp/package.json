@@ -1,0 +1,25 @@
+{
+  "name": "esp32-wol-webapp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "esptool-js": "^0.5.7",
+    "improv-wifi-serial-sdk": "^2.2.1",
+    "preact": "^10.28.3",
+    "preact-router": "^4.1.2"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.3",
+    "@types/w3c-web-serial": "^1.0.8",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1",
+    "vite-plugin-pwa": "^1.2.0",
+    "workbox-precaching": "^7.4.0"
+  }
+}

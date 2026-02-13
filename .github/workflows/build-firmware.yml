@@ -39,12 +39,12 @@ jobs:
           echo "$OTA_SIGNING_KEY" > ota_signing_key.pem
           openssl dgst -sha256 -sign ota_signing_key.pem \
               -out firmware/build/firmware.sig \
-              firmware/build/esp32-ble-hid-typer.bin
+              firmware/build/esp32-wol.bin
           rm ota_signing_key.pem
 
       - name: Rename binaries
         run: |
-          cp firmware/build/esp32-ble-hid-typer.bin firmware-esp32.bin
+          cp firmware/build/esp32-wol.bin firmware-esp32.bin
           if [ -f firmware/build/firmware.sig ]; then
             cp firmware/build/firmware.sig firmware-esp32.sig
           else

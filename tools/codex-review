@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Send a code review request to the codex tmux pane.
+# Usage:
+#   tools/codex-review <file>              Review a specific file
+#   tools/codex-review <file1> <file2>     Review multiple files
+#   tools/codex-review --staged            Review staged git changes
+#   tools/codex-review --diff              Review unstaged git changes
+#   tools/codex-review --message "..."     Send a custom message to codex
+
+set -euo pipefail
+
+if [ -z "${TMUX:-}" ]; then
+  echo "ERROR: Not running inside tmux."
+  exit 1
+fi
+
+# Find the codex pane (the pane that is NOT our current pane)
+CURRENT_PANE=$(tmux display-message -p '#{pane_id}')
+CODEX_PANE=""
+
+for pane_id in $(tmux list-panes -F '#{pane_id}'); do
+  if [ "$pane_id" != "$CURRENT_PANE" ]; then
+    CODEX_PANE="$pane_id"
+    break
+  fi
+done
+
+if [ -z "$CODEX_PANE" ]; then
+  echo "ERROR: No codex pane found. Run 'tools/codex-start' first."
+  exit 1
+fi
+
+send_to_codex() {
+  local msg="$1"
+  # Send the text to the codex pane and press Enter
+  tmux send-keys -t "$CODEX_PANE" "$msg" Enter
+  echo "Sent review request to codex pane $CODEX_PANE"
+}
+
+if [ $# -eq 0 ]; then
+  echo "Usage:"
+  echo "  tools/codex-review <file> [file2...]   Review specific files"
+  echo "  tools/codex-review --staged            Review staged git changes"
+  echo "  tools/codex-review --diff              Review unstaged git changes"
+  echo "  tools/codex-review --message \"...\"     Send a custom message"
+  exit 1
+fi
+
+case "$1" in
+  --staged)
+    send_to_codex "Review the following staged git changes for bugs, security issues, and improvements: $(git diff --cached --stat)"
+    ;;
+  --diff)
+    send_to_codex "Review the following unstaged git changes for bugs, security issues, and improvements: $(git diff --stat)"
+    ;;
+  --message|-m)
+    shift
+    if [ $# -eq 0 ]; then
+      echo "ERROR: --message requires an argument"
+      exit 1
+    fi
+    send_to_codex "$*"
+    ;;
+  *)
+    # Treat all arguments as files to review
+    FILES="$*"
+    send_to_codex "Review the following files for bugs, security issues, code quality, and suggest improvements: $FILES"
+    ;;
+esac

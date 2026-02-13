@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Start a codex session in a tmux pane to the right.
+# Usage: tools/codex-start
+
+set -euo pipefail
+
+# Check if we're in tmux
+if [ -z "${TMUX:-}" ]; then
+  echo "ERROR: Not running inside tmux. Start a tmux session first."
+  exit 1
+fi
+
+# Check if a codex pane already exists (skip our own pane)
+CURRENT_PANE=$(tmux display-message -p '#{pane_id}')
+CODEX_PANE=""
+
+for pane_id in $(tmux list-panes -F '#{pane_id}'); do
+  [ "$pane_id" = "$CURRENT_PANE" ] && continue
+  pane_cmd=$(tmux display-message -t "$pane_id" -p '#{pane_current_command}')
+  if [ "$pane_cmd" = "codex" ] || [ "$pane_cmd" = "node" ]; then
+    CODEX_PANE="$pane_id"
+    break
+  fi
+done
+
+if [ -n "$CODEX_PANE" ]; then
+  echo "Codex is already running in pane $CODEX_PANE"
+  tmux select-pane -t "$CODEX_PANE"
+  exit 0
+fi
+
+# Split a new pane to the right (50% width) and run codex
+tmux split-window -h -l 50% \
+  "codex -m gpt-5.3-codex -c model_reasoning_effort=\"xhigh\""
+
+CODEX_PANE_ID=$(tmux display-message -p '#{pane_id}')
+echo "Codex started in pane $CODEX_PANE_ID"
+
+# Switch focus back to the original pane
+tmux select-pane -L
