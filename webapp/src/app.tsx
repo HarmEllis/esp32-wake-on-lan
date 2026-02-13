@@ -19,7 +19,8 @@ export function App() {
   return (
     <div
       style={{
-        minHeight: "100vh",
+        height: "100%",
+        overflow: "auto",
         background: "#1a1a2e",
         color: "#e2e8f0",
         fontFamily: "system-ui, sans-serif",
