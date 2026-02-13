@@ -15,7 +15,6 @@ webapp/dist/
 webapp/.vite/
 
 # IDE
-.vscode/
 *.swp
 *.swo
 *~
