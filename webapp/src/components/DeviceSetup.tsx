@@ -42,7 +42,7 @@ export function DeviceSetup(_props: RoutableProps) {
 
   const handleSetPsk = async () => {
     if (psk.length < 8) {
-      setError("PSK must be at least 8 characters");
+      setError("Password must be at least 8 characters");
       return;
     }
     setError("");
@@ -58,10 +58,10 @@ export function DeviceSetup(_props: RoutableProps) {
       // Re-login with the new PSK
       setPsk(psk);
       await login(psk);
-      setStatus("PSK set and authenticated!");
+      setStatus("Password set and authenticated!");
       nav("/");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to set PSK on device");
+      setError(e instanceof Error ? e.message : "Failed to set password on device");
       setStatus("");
     } finally {
       setLoading(false);
@@ -78,7 +78,7 @@ export function DeviceSetup(_props: RoutableProps) {
       setStatus("Authenticated!");
       nav("/");
     } catch {
-      setError("Authentication failed. Check your PSK.");
+      setError("Authentication failed. Check your password.");
       setStatus("");
     } finally {
       setLoading(false);
@@ -112,12 +112,12 @@ export function DeviceSetup(_props: RoutableProps) {
         <div style={cardStyle}>
           <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Set Device Password</h3>
           <p style={{ color: "#94a3b8", fontSize: "0.85rem" }}>
-            No password is set on this device yet. Choose a Pre-Shared Key (PSK) to secure it.
+            No password is set on this device yet. Choose a password to secure it.
             You'll need this to connect from any browser in the future.
           </p>
           <input
             type="password"
-            placeholder="Choose a PSK (min 8 characters)"
+            placeholder="Choose a password (min 8 characters)"
             value={psk}
             onInput={(e) => setPskValue((e.target as HTMLInputElement).value)}
             style={inputStyle}
@@ -127,7 +127,7 @@ export function DeviceSetup(_props: RoutableProps) {
             disabled={loading}
             style={{ ...btnStyle, background: loading ? "#374151" : "#22c55e" }}
           >
-            {loading ? "Setting up..." : "Set PSK & Continue"}
+            {loading ? "Setting up..." : "Set Password & Continue"}
           </button>
         </div>
       )}
@@ -136,11 +136,11 @@ export function DeviceSetup(_props: RoutableProps) {
         <div style={cardStyle}>
           <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Authentication</h3>
           <p style={{ color: "#94a3b8", fontSize: "0.85rem" }}>
-            Enter the Pre-Shared Key (PSK) for this device.
+            Enter the password for this device.
           </p>
           <input
             type="password"
-            placeholder="Pre-Shared Key"
+            placeholder="Password"
             value={psk}
             onInput={(e) => setPskValue((e.target as HTMLInputElement).value)}
             style={inputStyle}

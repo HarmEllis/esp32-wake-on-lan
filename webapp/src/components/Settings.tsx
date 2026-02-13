@@ -47,16 +47,16 @@ export function Settings(_props: RoutableProps) {
   };
 
   const handlePskUpdate = async () => {
-    if (newPsk.length < 8) { setError("PSK must be at least 8 characters"); return; }
+    if (newPsk.length < 8) { setError("Password must be at least 8 characters"); return; }
     setError("");
     setSuccess("");
     try {
       await updatePsk(newPsk);
       clearToken();
-      setSuccess("PSK updated. You'll need to re-authenticate.");
+      setSuccess("Password updated. You'll need to re-authenticate.");
       setNewPsk("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to update PSK");
+      setError(e instanceof Error ? e.message : "Failed to update password");
     }
   };
 
@@ -117,17 +117,17 @@ export function Settings(_props: RoutableProps) {
         </div>
       </div>
 
-      {/* PSK change */}
+      {/* Password change */}
       <div style={{ padding: "1rem", background: "#1e293b", borderRadius: "8px", marginBottom: "1rem" }}>
-        <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Change PSK</h3>
+        <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Change Password</h3>
         <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
           <input
-            type="password" placeholder="New PSK (min 8 chars)" value={newPsk}
+            type="password" placeholder="New password (min 8 chars)" value={newPsk}
             onInput={(e) => setNewPsk((e.target as HTMLInputElement).value)}
             style={inputStyle}
           />
           <button onClick={handlePskUpdate} style={{ ...btnStyle, background: "#f59e0b" }}>
-            Change PSK
+            Change Password
           </button>
         </div>
       </div>
