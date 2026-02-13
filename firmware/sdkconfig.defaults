@@ -12,8 +12,9 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_ESP_WIFI_SSID=""
 CONFIG_ESP_WIFI_PASSWORD=""
 
-# HTTP server: wildcard URI matching
+# HTTP server: wildcard URI matching, larger header buffer for CORS browser requests
 CONFIG_HTTPD_URI_MATCH_WILDCARD=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 
 # mDNS
 CONFIG_MDNS_MAX_SERVICES=4

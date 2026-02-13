@@ -84,12 +84,12 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
     if (authToken) {
       headers["Authorization"] = `Bearer ${authToken}`;
     }
-    return fetch(`${base}${path}`, { ...options, headers });
+    return fetch(`${base}${path}`, { ...options, headers, signal: options.signal ?? AbortSignal.timeout(10000) });
   };
 
   let resp = await doFetch(token);
 
-  // Auto-login on 401
+  // Auto-login on 401 if we have a stored PSK
   if (resp.status === 401 && getPsk()) {
     try {
       token = await autoLogin();
@@ -112,7 +112,9 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
 export async function getHealth(): Promise<DeviceHealth> {
   const base = getEndpoint();
   if (!base) throw new Error("No device endpoint configured");
-  const resp = await fetch(`${base}/api/v1/health`);
+  const resp = await fetch(`${base}/api/v1/health`, {
+    signal: AbortSignal.timeout(5000),
+  });
   if (!resp.ok) throw new ApiError(resp.status, "Health check failed");
   return resp.json();
 }

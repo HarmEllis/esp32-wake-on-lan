@@ -18,6 +18,14 @@ static int64_t s_start_time = 0;
 
 /* ── Helpers ────────────────────────────────────────────────── */
 
+static esp_err_t root_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_sendstr(req, "ESP32 WoL API is running. Use /api/v1/health");
+    return ESP_OK;
+}
+
 static esp_err_t send_json(httpd_req_t *req, int status, cJSON *json)
 {
     char *str = cJSON_PrintUnformatted(json);
@@ -468,9 +476,15 @@ esp_err_t http_server_start(void)
     };
     httpd_register_uri_handler(s_server, &cors_uri);
 
+    /* Basic root endpoint for quick connectivity checks */
+    httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = root_handler };
+    httpd_register_uri_handler(s_server, &root);
+
     /* Health (no auth) */
     httpd_uri_t health = { .uri = "/api/v1/health", .method = HTTP_GET, .handler = health_handler };
     httpd_register_uri_handler(s_server, &health);
+    httpd_uri_t health_short = { .uri = "/health", .method = HTTP_GET, .handler = health_handler };
+    httpd_register_uri_handler(s_server, &health_short);
 
     /* Auth (no auth) */
     httpd_uri_t challenge = { .uri = "/api/v1/auth/challenge", .method = HTTP_POST, .handler = challenge_handler };

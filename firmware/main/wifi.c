@@ -137,6 +137,8 @@ esp_err_t wifi_init_sta(void)
         WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(WIFI_CONNECT_TIMEOUT_MS));
 
     if (bits & WIFI_CONNECTED_BIT) {
+        /* Disable modem sleep so the ESP32 stays reachable for incoming connections */
+        esp_wifi_set_ps(WIFI_PS_NONE);
         return ESP_OK;
     }
     if (bits == 0) {

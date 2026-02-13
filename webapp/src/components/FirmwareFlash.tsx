@@ -69,6 +69,7 @@ export function FirmwareFlash(_props: RoutableProps) {
   const [chipInfo, setChipInfo] = useState("");
   const [fileProgress, setFileProgress] = useState<number[]>([]);
   const [logLines, setLogLines] = useState<string[]>([]);
+  const [needsManualBoot, setNeedsManualBoot] = useState(false);
 
   const [releases, setReleases] = useState<ReleaseInfo[] | null>(null);
   const [loadingReleases, setLoadingReleases] = useState(false);
@@ -134,6 +135,46 @@ export function FirmwareFlash(_props: RoutableProps) {
     );
   }
 
+  /** Try connecting with a given reset mode. Returns true on success. */
+  async function tryConnect(mode: "default_reset" | "no_reset", label: string): Promise<boolean> {
+    const port = portRef.current;
+    if (!port) return false;
+
+    const transport = new Transport(port, true);
+    transportRef.current = transport;
+
+    const loader = new ESPLoader({
+      transport,
+      baudrate: 460800,
+      romBaudrate: 115200,
+      terminal,
+    });
+    loaderRef.current = loader;
+
+    setStatus(`Connecting to ESP32 (${label})...`);
+    try {
+      const chip = await loader.main(mode);
+      setChipInfo(chip);
+      setConnected(true);
+      setStatus(`Connected: ${chip}`);
+      appendLog(`Connected using ${label} mode.`);
+      return true;
+    } catch (err) {
+      appendLog(`Connect attempt (${label}) failed: ${err instanceof Error ? err.message : String(err)}`);
+      try {
+        if (port.readable || port.writable) {
+          await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+        }
+      } catch { /* ignore */ }
+      try {
+        await transport.disconnect();
+      } catch { /* ignore */ }
+      transportRef.current = null;
+      loaderRef.current = null;
+      return false;
+    }
+  }
+
   /** Connect to the ESP32 via Web Serial */
   async function handleConnect() {
     setError("");
@@ -148,64 +189,39 @@ export function FirmwareFlash(_props: RoutableProps) {
     try {
       const port = await navigator.serial.requestPort();
       portRef.current = port;
-      const attempts: Array<{ mode?: "default_reset" | "no_reset"; label: string }> = [
-        // Try manual boot-mode first so we don't accidentally reset out of DOWNLOAD_BOOT.
-        { mode: "no_reset", label: "manual boot mode" },
-        { mode: "default_reset", label: "auto-reset" },
-      ];
 
-      let lastError: unknown = null;
-      for (const attempt of attempts) {
-        const transport = new Transport(port, true);
-        transportRef.current = transport;
+      // Try auto-reset first (RTS/DTR toggling to enter bootloader)
+      if (await tryConnect("default_reset", "auto-reset")) return;
 
-        const loader = new ESPLoader({
-          transport,
-          // A bit lower than 921600 for more reliable browser flashing.
-          baudrate: 460800,
-          romBaudrate: 115200,
-          terminal,
-        });
-        loaderRef.current = loader;
-
-        setStatus(`Connecting to ESP32 (${attempt.label})...`);
-        try {
-          const chip = await loader.main(attempt.mode);
-          setChipInfo(chip);
-          setConnected(true);
-          setStatus(`Connected: ${chip}`);
-          appendLog(`Connected using ${attempt.label} mode.`);
-          return;
-        } catch (err) {
-          lastError = err;
-          appendLog(`Connect attempt (${attempt.label}) failed: ${err instanceof Error ? err.message : String(err)}`);
-          try {
-            if (port.readable || port.writable) {
-              await port.setSignals({ dataTerminalReady: false, requestToSend: false });
-            }
-          } catch {
-            // ignore signal cleanup errors between retries
-          }
-          try {
-            await transport.disconnect();
-          } catch {
-            // ignore cleanup errors between retries
-          }
-          transportRef.current = null;
-          loaderRef.current = null;
-        }
-      }
-
-      throw lastError ?? new Error("Failed to connect with the device");
+      // Auto-reset failed — clean up and ask user to manually enter boot mode
+      await closeTransport();
+      portRef.current = port; // keep port reference for manual retry
+      setStatus("");
+      setError("Auto-reset failed. Put the device in download mode: hold BOOT, tap RESET, release BOOT, then click 'Retry (Manual Mode)'.");
+      setNeedsManualBoot(true);
     } catch (e) {
-      /* Clean up the transport/port so a retry doesn't hit "port is already open" */
       await closeTransport();
       const message = e instanceof Error ? e.message : "Connection failed";
-      if (message.includes("Failed to connect with the device")) {
-        setError("Failed to connect. Try: hold BOOT, tap RESET, release RESET, then release BOOT and click Connect again.");
-      } else {
-        setError(message);
-      }
+      setError(message);
+      setConnected(false);
+    }
+  }
+
+  /** Retry connection in manual boot mode (no_reset) after user enters bootloader */
+  async function handleManualRetry() {
+    setError("");
+    setNeedsManualBoot(false);
+
+    try {
+      if (await tryConnect("no_reset", "manual boot mode")) return;
+
+      await closeTransport();
+      setError("Failed to connect. Ensure the device is in download mode (hold BOOT, tap RESET, release BOOT) and try again.");
+      setConnected(false);
+    } catch (e) {
+      await closeTransport();
+      const message = e instanceof Error ? e.message : "Connection failed";
+      setError(message);
       setConnected(false);
     }
   }
@@ -467,8 +483,9 @@ export function FirmwareFlash(_props: RoutableProps) {
       </div>
 
       <p style={{ color: "#94a3b8", marginBottom: "1.5rem" }}>
-        Flash firmware to your ESP32 via USB. Put the device in download mode
-        by holding BOOT while pressing RESET, then connect via USB.
+        Flash firmware to your ESP32 via USB. Connect the device and click
+        Connect — auto-reset will be tried first. If that fails, hold BOOT,
+        tap RESET, release BOOT, then retry.
       </p>
 
       {/* Step 1: Connect */}
@@ -481,7 +498,7 @@ export function FirmwareFlash(_props: RoutableProps) {
         }}
       >
         <h3 style={{ marginTop: 0, fontSize: "1rem" }}>1. Connect</h3>
-        {!connected ? (
+        {!connected && !needsManualBoot ? (
           <button
             onClick={handleConnect}
             style={{
@@ -495,6 +512,36 @@ export function FirmwareFlash(_props: RoutableProps) {
           >
             Connect to ESP32
           </button>
+        ) : needsManualBoot ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+            <button
+              onClick={handleManualRetry}
+              style={{
+                padding: "0.5rem 1rem",
+                background: "#f97316",
+                color: "white",
+                border: "none",
+                borderRadius: "6px",
+                cursor: "pointer",
+              }}
+            >
+              Retry (Manual Mode)
+            </button>
+            <button
+              onClick={async () => { setNeedsManualBoot(false); await closeTransport(); setError(""); }}
+              style={{
+                padding: "0.25rem 0.75rem",
+                background: "#374151",
+                color: "#94a3b8",
+                border: "1px solid #4b5563",
+                borderRadius: "6px",
+                cursor: "pointer",
+                fontSize: "0.85rem",
+              }}
+            >
+              Cancel
+            </button>
+          </div>
         ) : (
           <div
             style={{
