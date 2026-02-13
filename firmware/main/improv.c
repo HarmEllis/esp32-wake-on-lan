@@ -3,6 +3,7 @@
 #include "wifi.h"
 #include "led.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_vfs_dev.h"
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
@@ -211,6 +212,11 @@ static void handle_wifi_settings(const uint8_t *data, uint8_t len)
         snprintf(url, sizeof(url), "http://%s", ip);
         send_rpc_result(CMD_WIFI_SETTINGS, url);
         ESP_LOGI(TAG, "Provisioned successfully, device at %s", url);
+
+        /* Fresh boot after provisioning is more reliable across USB/UART host
+         * states and matches the manual reset flow users already perform. */
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
     } else {
         ESP_LOGE(TAG, "Failed to connect to WiFi");
         send_error(ERROR_UNABLE_TO_CONNECT);

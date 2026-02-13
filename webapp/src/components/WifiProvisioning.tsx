@@ -20,6 +20,12 @@ export function WifiProvisioning(_props: RoutableProps) {
   const writerRef = useRef<WritableStreamDefaultWriter<Uint8Array> | null>(null);
 
   const closeSerial = async () => {
+    try {
+      const activePort = portRef.current;
+      if (activePort && (activePort.readable || activePort.writable)) {
+        await activePort.setSignals({ dataTerminalReady: false, requestToSend: false });
+      }
+    } catch { /* ignore */ }
     try { await readerRef.current?.cancel(); } catch { /* ignore */ }
     try { readerRef.current?.releaseLock(); } catch { /* ignore */ }
     try { writerRef.current?.releaseLock(); } catch { /* ignore */ }
@@ -42,6 +48,13 @@ export function WifiProvisioning(_props: RoutableProps) {
       const serialPort = await navigator.serial.requestPort();
       if (!serialPort.readable || !serialPort.writable) {
         await serialPort.open({ baudRate: 115200 });
+      }
+      try {
+        if (serialPort.readable || serialPort.writable) {
+          await serialPort.setSignals({ dataTerminalReady: false, requestToSend: false });
+        }
+      } catch {
+        // Some platforms/adapters may not support signal control.
       }
       setPort(serialPort);
       portRef.current = serialPort;
@@ -229,6 +242,10 @@ export function WifiProvisioning(_props: RoutableProps) {
       }
 
       if (!failed) {
+        await closeSerial();
+        setPort(null);
+        setReader(null);
+        setWriter(null);
         setStep("done");
         setStatus("WiFi provisioned successfully!");
       }

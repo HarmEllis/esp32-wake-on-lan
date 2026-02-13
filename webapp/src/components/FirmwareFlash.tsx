@@ -76,6 +76,7 @@ export function FirmwareFlash(_props: RoutableProps) {
 
   const loaderRef = useRef<ESPLoader | null>(null);
   const transportRef = useRef<Transport | null>(null);
+  const portRef = useRef<SerialPort | null>(null);
 
   const [slots, setSlots] = useState<FileSlot[]>([
     {
@@ -146,6 +147,7 @@ export function FirmwareFlash(_props: RoutableProps) {
 
     try {
       const port = await navigator.serial.requestPort();
+      portRef.current = port;
       const attempts: Array<{ mode?: "default_reset" | "no_reset"; label: string }> = [
         // Try manual boot-mode first so we don't accidentally reset out of DOWNLOAD_BOOT.
         { mode: "no_reset", label: "manual boot mode" },
@@ -178,6 +180,13 @@ export function FirmwareFlash(_props: RoutableProps) {
           lastError = err;
           appendLog(`Connect attempt (${attempt.label}) failed: ${err instanceof Error ? err.message : String(err)}`);
           try {
+            if (port.readable || port.writable) {
+              await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+            }
+          } catch {
+            // ignore signal cleanup errors between retries
+          }
+          try {
             await transport.disconnect();
           } catch {
             // ignore cleanup errors between retries
@@ -190,9 +199,7 @@ export function FirmwareFlash(_props: RoutableProps) {
       throw lastError ?? new Error("Failed to connect with the device");
     } catch (e) {
       /* Clean up the transport/port so a retry doesn't hit "port is already open" */
-      try { await transportRef.current?.disconnect(); } catch { /* ignore */ }
-      transportRef.current = null;
-      loaderRef.current = null;
+      await closeTransport();
       const message = e instanceof Error ? e.message : "Connection failed";
       if (message.includes("Failed to connect with the device")) {
         setError("Failed to connect. Try: hold BOOT, tap RESET, release RESET, then release BOOT and click Connect again.");
@@ -205,12 +212,29 @@ export function FirmwareFlash(_props: RoutableProps) {
 
   async function closeTransport() {
     try {
+      const port = portRef.current;
+      if (port && (port.readable || port.writable)) {
+        await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+      }
+    } catch {
+      // ignore signal cleanup errors
+    }
+    try {
       await transportRef.current?.disconnect();
     } catch {
       // ignore disconnect errors
     }
+    try {
+      const port = portRef.current;
+      if (port && (port.readable || port.writable)) {
+        await port.close();
+      }
+    } catch {
+      // ignore close errors
+    }
     transportRef.current = null;
     loaderRef.current = null;
+    portRef.current = null;
   }
 
   /** Disconnect from ESP32 */
