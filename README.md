@@ -58,6 +58,15 @@ All endpoints are at `http://<device-ip>/api/v1/`.
 
 Auth: `Authorization: Bearer <token>` header on protected endpoints.
 
+## Factory Reset
+
+Hold the **BOOT** button (GPIO 0) for 10 seconds to erase all stored data (WiFi credentials, PSK, targets) and reboot to a clean state. The LED provides feedback:
+
+- **2 seconds**: Fast blink warning — release to cancel
+- **10 seconds**: Reset confirmed — LED goes solid, NVS is erased, device reboots
+
+After reset, re-flash or re-provision WiFi and set a new PSK.
+
 ## Development
 
 ### Firmware
