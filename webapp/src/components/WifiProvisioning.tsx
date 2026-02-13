@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useState, useRef, useEffect } from "preact/hooks";
 import { RoutableProps } from "preact-router";
 import { PageHeader } from "./PageHeader";
 import { nav } from "../utils/nav";
@@ -15,6 +15,20 @@ export function WifiProvisioning(_props: RoutableProps) {
   const [port, setPort] = useState<SerialPort | null>(null);
   const [reader, setReader] = useState<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const [writer, setWriter] = useState<WritableStreamDefaultWriter<Uint8Array> | null>(null);
+  const portRef = useRef<SerialPort | null>(null);
+  const readerRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
+  const writerRef = useRef<WritableStreamDefaultWriter<Uint8Array> | null>(null);
+
+  const closeSerial = async () => {
+    try { await readerRef.current?.cancel(); } catch { /* ignore */ }
+    try { readerRef.current?.releaseLock(); } catch { /* ignore */ }
+    try { writerRef.current?.releaseLock(); } catch { /* ignore */ }
+    try { await portRef.current?.close(); } catch { /* ignore */ }
+
+    readerRef.current = null;
+    writerRef.current = null;
+    portRef.current = null;
+  };
 
   const handleConnect = async () => {
     if (!("serial" in navigator)) {
@@ -26,19 +40,29 @@ export function WifiProvisioning(_props: RoutableProps) {
       setError("");
       setStatus("Select the serial port for your ESP32...");
       const serialPort = await navigator.serial.requestPort();
-      await serialPort.open({ baudRate: 115200 });
+      if (!serialPort.readable || !serialPort.writable) {
+        await serialPort.open({ baudRate: 115200 });
+      }
       setPort(serialPort);
+      portRef.current = serialPort;
 
       const r = serialPort.readable?.getReader();
       const w = serialPort.writable?.getWriter();
       if (!r || !w) throw new Error("Cannot access serial streams");
       setReader(r);
       setWriter(w);
+      readerRef.current = r;
+      writerRef.current = w;
 
       setStatus("Connected! Enter WiFi credentials.");
       setStep("provision");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Connection failed");
+      const message = e instanceof Error ? e.message : "Connection failed";
+      if (message.includes("already open") || message.includes("stream is locked")) {
+        setError("Selected serial port is already in use. Disconnect from the Flash page and try again.");
+      } else {
+        setError(message);
+      }
     }
   };
 
@@ -59,7 +83,9 @@ export function WifiProvisioning(_props: RoutableProps) {
   };
 
   const handleProvision = async () => {
-    if (!writer || !reader) { setError("Not connected"); return; }
+    const activeWriter = writerRef.current;
+    const activeReader = readerRef.current;
+    if (!activeWriter || !activeReader) { setError("Not connected"); return; }
     if (!ssid) { setError("SSID is required"); return; }
 
     setError("");
@@ -72,71 +98,137 @@ export function WifiProvisioning(_props: RoutableProps) {
       const passBytes = new TextEncoder().encode(password);
       // Layout: [cmd, cmd_len, ssid_len, ...ssid, pass_len, ...pass]
       const rpcData = new Uint8Array(4 + ssidBytes.length + passBytes.length);
+      const cmdDataLen = 2 + ssidBytes.length + passBytes.length;
       rpcData[0] = 0x01; // command: wifi settings
-      rpcData[1] = ssidBytes.length + 1 + passBytes.length; // data length
+      rpcData[1] = cmdDataLen; // data length
       rpcData[2] = ssidBytes.length;
       rpcData.set(ssidBytes, 3);
       rpcData[3 + ssidBytes.length] = passBytes.length;
       rpcData.set(passBytes, 4 + ssidBytes.length);
 
       const packet = buildImprovPacket(0x03, rpcData); // TYPE_RPC_COMMAND
-      await writer.write(packet);
+      await activeWriter.write(packet);
 
       // Read response (with timeout)
       setStatus("Waiting for device to connect to WiFi...");
-
-      const timeout = setTimeout(() => {
-        setError("Timeout waiting for provisioning response");
-        setProvisioning(false);
-      }, 30000);
-
-      // Simple read loop looking for response
       const buf: number[] = [];
+      const findHeader = (bytes: number[]): number => {
+        for (let i = 0; i <= bytes.length - 6; i++) {
+          if (
+            bytes[i] === 0x49 && // I
+            bytes[i + 1] === 0x4d && // M
+            bytes[i + 2] === 0x50 && // P
+            bytes[i + 3] === 0x52 && // R
+            bytes[i + 4] === 0x4f && // O
+            bytes[i + 5] === 0x56 // V
+          ) {
+            return i;
+          }
+        }
+        return -1;
+      };
+
+      const PROVISION_TIMEOUT_MS = 240000;
       let done = false;
-      while (!done) {
-        const { value, done: streamDone } = await reader.read();
-        if (streamDone) break;
-        if (value) {
+      let failed = false;
+      let timedOut = false;
+      const fail = (message: string) => {
+        setError(message);
+        failed = true;
+        done = true;
+      };
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        void activeReader.cancel();
+      }, PROVISION_TIMEOUT_MS);
+      try {
+        while (!done) {
+          const { value, done: streamDone } = await activeReader.read();
+          if (streamDone) {
+            if (timedOut) break;
+            fail("Serial connection closed during provisioning");
+            break;
+          }
+
+          if (!value) continue;
           for (const byte of value) buf.push(byte);
-          // Look for IMPROV header in buffer
-          const str = String.fromCharCode(...buf);
-          const idx = str.lastIndexOf("IMPROV");
-          if (idx >= 0 && buf.length >= idx + 10) {
-            const type = buf[idx + 7];
-            const len = buf[idx + 8];
-            if (buf.length >= idx + 9 + len) {
-              if (type === 0x01) { // STATE
-                const state = buf[idx + 9];
-                if (state === 0x04) { // PROVISIONED
-                  setStatus("Provisioned!");
-                  done = true;
-                }
-              } else if (type === 0x04) { // RPC_RESULT
-                // Extract URL from response
-                const data = buf.slice(idx + 9, idx + 9 + len);
-                if (data.length > 3) {
-                  const urlLen = data[3];
-                  if (urlLen > 0 && data.length >= 4 + urlLen) {
-                    const url = String.fromCharCode(...data.slice(4, 4 + urlLen));
-                    setDeviceUrl(url);
-                    setEndpoint(url);
-                  }
-                }
+
+          while (!done) {
+            const idx = findHeader(buf);
+            if (idx < 0) {
+              if (buf.length > 5) {
+                // Keep only a small suffix for partial "IMPROV" headers.
+                buf.splice(0, buf.length - 5);
+              }
+              break;
+            }
+
+            if (idx > 0) {
+              buf.splice(0, idx);
+            }
+
+            if (buf.length < 10) {
+              break;
+            }
+
+            const type = buf[7];
+            const len = buf[8];
+            const packetLen = 10 + len; // header+ver+type+len+data+checksum
+            if (buf.length < packetLen) {
+              break;
+            }
+
+            let checksum = 0;
+            for (let i = 6; i < 9 + len; i++) checksum = (checksum + buf[i]) & 0xff;
+            if (checksum !== buf[9 + len]) {
+              // Desync: drop one byte and rescan.
+              buf.splice(0, 1);
+              continue;
+            }
+
+            const data = buf.slice(9, 9 + len);
+            buf.splice(0, packetLen);
+
+            if (type === 0x01 && data.length >= 1) { // STATE
+              const state = data[0];
+              if (state === 0x03) { // PROVISIONING
+                setStatus("Credentials accepted. Device is connecting to WiFi (can take up to 4 minutes)...");
+              } else if (state === 0x04) { // PROVISIONED
+                setStatus("Provisioned!");
                 done = true;
-              } else if (type === 0x02) { // ERROR
-                const errCode = buf[idx + 9];
-                if (errCode === 0x03) {
-                  setError("Device could not connect to WiFi. Check SSID and password.");
-                  done = true;
+              }
+            } else if (type === 0x04) { // RPC_RESULT
+              // Extract URL from response
+              if (data.length > 3) {
+                const urlLen = data[3];
+                if (urlLen > 0 && data.length >= 4 + urlLen) {
+                  const url = String.fromCharCode(...data.slice(4, 4 + urlLen));
+                  setDeviceUrl(url);
+                  setEndpoint(url);
                 }
+              }
+              done = true;
+            } else if (type === 0x02 && data.length >= 1) { // ERROR
+              const errCode = data[0];
+              if (errCode === 0x03) {
+                fail("Device could not connect to WiFi. Check SSID/password and confirm this is a 2.4GHz network.");
+              } else if (errCode === 0x01) {
+                fail("Device rejected WiFi credentials payload (invalid RPC format).");
+              } else {
+                fail(`Device provisioning failed with error code 0x${errCode.toString(16).padStart(2, "0")}.`);
               }
             }
           }
         }
+      } finally {
+        clearTimeout(timeout);
       }
 
-      clearTimeout(timeout);
-      if (!error) {
+      if (timedOut && !done) {
+        fail("Timeout waiting for provisioning response");
+      }
+
+      if (!failed) {
         setStep("done");
         setStatus("WiFi provisioned successfully!");
       }
@@ -147,7 +239,12 @@ export function WifiProvisioning(_props: RoutableProps) {
     }
   };
 
-  const handleDone = () => {
+  const handleDone = async () => {
+    await closeSerial();
+    setPort(null);
+    setReader(null);
+    setWriter(null);
+
     if (deviceUrl) {
       setEndpoint(deviceUrl);
       nav("/setup");
@@ -157,17 +254,19 @@ export function WifiProvisioning(_props: RoutableProps) {
   };
 
   const handleDisconnect = async () => {
-    try {
-      reader?.releaseLock();
-      writer?.releaseLock();
-      await port?.close();
-    } catch { /* ignore */ }
+    await closeSerial();
     setPort(null);
     setReader(null);
     setWriter(null);
     setStep("connect");
     setStatus("");
   };
+
+  useEffect(() => {
+    return () => {
+      void closeSerial();
+    };
+  }, []);
 
   return (
     <div style={{ padding: "2rem", maxWidth: "600px", margin: "0 auto" }}>

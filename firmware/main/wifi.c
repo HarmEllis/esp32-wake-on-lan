@@ -14,12 +14,17 @@ static const char *TAG = "wifi";
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 #define MAX_RETRY          10
+#define WIFI_CONNECT_TIMEOUT_MS 120000
 
 static EventGroupHandle_t s_wifi_events;
 static int s_retry_count = 0;
 static bool s_connected = false;
 static esp_netif_t *s_netif = NULL;
 static char s_ip_str[16] = "";
+static bool s_stack_initialized = false;
+static bool s_wifi_started = false;
+static esp_event_handler_instance_t s_wifi_event_instance = NULL;
+static esp_event_handler_instance_t s_ip_event_instance = NULL;
 
 static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -31,12 +36,8 @@ static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *da
         led_set_state(LED_CONNECTING);
 
         if (s_retry_count < MAX_RETRY) {
-            /* Exponential backoff: 1s, 2s, 4s, ... capped at 30s */
-            int delay_ms = (1 << s_retry_count) * 1000;
-            if (delay_ms > 30000) delay_ms = 30000;
-            ESP_LOGI(TAG, "Reconnecting in %dms (attempt %d/%d)", delay_ms, s_retry_count + 1, MAX_RETRY);
-            vTaskDelay(pdMS_TO_TICKS(delay_ms));
             s_retry_count++;
+            ESP_LOGI(TAG, "Reconnecting (attempt %d/%d)", s_retry_count, MAX_RETRY);
             esp_wifi_connect();
         } else {
             ESP_LOGE(TAG, "Max retries reached");
@@ -65,38 +66,81 @@ esp_err_t wifi_init_sta(void)
     }
     storage_get_wifi_pass(pass, sizeof(pass));
 
-    s_wifi_events = xEventGroupCreate();
+    if (s_wifi_events == NULL) {
+        s_wifi_events = xEventGroupCreate();
+        if (s_wifi_events == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
 
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    s_netif = esp_netif_create_default_wifi_sta();
+    if (!s_stack_initialized) {
+        ESP_ERROR_CHECK(esp_netif_init());
+        esp_err_t err = esp_event_loop_create_default();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            return err;
+        }
 
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+        s_netif = esp_netif_create_default_wifi_sta();
+        if (s_netif == NULL) {
+            return ESP_FAIL;
+        }
 
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, NULL));
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+        ESP_ERROR_CHECK(esp_event_handler_instance_register(
+            WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, &s_wifi_event_instance));
+        ESP_ERROR_CHECK(esp_event_handler_instance_register(
+            IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, &s_ip_event_instance));
+
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        s_stack_initialized = true;
+    }
 
     wifi_config_t wifi_config = {0};
     strncpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid) - 1);
     strncpy((char *)wifi_config.sta.password, pass, sizeof(wifi_config.sta.password) - 1);
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
 
     led_set_state(LED_CONNECTING);
-    ESP_ERROR_CHECK(esp_wifi_start());
+    s_retry_count = 0;
+    s_connected = false;
+    s_ip_str[0] = '\0';
+
+    bool started_now = false;
+    if (!s_wifi_started) {
+        ESP_ERROR_CHECK(esp_wifi_start());
+        s_wifi_started = true;
+        started_now = true;
+    }
+
+    /* On first start, WIFI_EVENT_STA_START handler will call esp_wifi_connect(). */
+    if (!started_now) {
+        esp_err_t dis_err = esp_wifi_disconnect();
+        if (dis_err != ESP_OK && dis_err != ESP_ERR_WIFI_NOT_CONNECT) {
+            ESP_LOGW(TAG, "esp_wifi_disconnect() returned %s", esp_err_to_name(dis_err));
+        }
+
+        esp_err_t conn_err = esp_wifi_connect();
+        if (conn_err != ESP_OK && conn_err != ESP_ERR_WIFI_CONN) {
+            ESP_LOGE(TAG, "esp_wifi_connect() failed: %s", esp_err_to_name(conn_err));
+            return conn_err;
+        }
+    }
 
     ESP_LOGI(TAG, "Connecting to SSID: %s", ssid);
 
     /* Wait for connection or failure */
     EventBits_t bits = xEventGroupWaitBits(s_wifi_events,
-        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
+        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(WIFI_CONNECT_TIMEOUT_MS));
 
     if (bits & WIFI_CONNECTED_BIT) {
         return ESP_OK;
+    }
+    if (bits == 0) {
+        ESP_LOGE(TAG, "WiFi connect timed out");
     }
     return ESP_FAIL;
 }
@@ -124,19 +168,5 @@ int8_t wifi_get_rssi(void)
 
 esp_err_t wifi_reconnect(void)
 {
-    s_retry_count = 0;
-    esp_wifi_disconnect();
-
-    char ssid[WIFI_SSID_MAX_LEN] = {0};
-    char pass[WIFI_PASS_MAX_LEN] = {0};
-    storage_get_wifi_ssid(ssid, sizeof(ssid));
-    storage_get_wifi_pass(pass, sizeof(pass));
-
-    wifi_config_t wifi_config = {0};
-    strncpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid) - 1);
-    strncpy((char *)wifi_config.sta.password, pass, sizeof(wifi_config.sta.password) - 1);
-
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
-    led_set_state(LED_CONNECTING);
-    return esp_wifi_connect();
+    return wifi_init_sta();
 }

@@ -81,7 +81,22 @@ static int uart_read_n(uint8_t *buf, int n, int timeout_ms)
 
 static void uart_write_all(const uint8_t *data, int len)
 {
-    write(s_uart_fd, data, len);
+    int written = 0;
+    while (written < len) {
+        int ret = write(s_uart_fd, data + written, len - written);
+        if (ret > 0) {
+            written += ret;
+            continue;
+        }
+
+        if (ret < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+
+        ESP_LOGW(TAG, "UART write failed at %d/%d (errno=%d)", written, len, errno);
+        break;
+    }
 }
 
 static void send_packet(uint8_t type, const uint8_t *data, uint8_t len)

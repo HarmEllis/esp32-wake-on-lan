@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "preact/hooks";
+import { useState, useRef, useCallback, useEffect } from "preact/hooks";
 import { RoutableProps } from "preact-router";
 import { ESPLoader, Transport, FlashOptions } from "esptool-js";
 import { BASE, nav } from "../utils/nav";
@@ -146,47 +146,86 @@ export function FirmwareFlash(_props: RoutableProps) {
 
     try {
       const port = await navigator.serial.requestPort();
-      const transport = new Transport(port, true);
-      transportRef.current = transport;
+      const attempts: Array<{ mode?: "default_reset" | "no_reset"; label: string }> = [
+        // Try manual boot-mode first so we don't accidentally reset out of DOWNLOAD_BOOT.
+        { mode: "no_reset", label: "manual boot mode" },
+        { mode: "default_reset", label: "auto-reset" },
+      ];
 
-      const loader = new ESPLoader({
-        transport,
-        baudrate: 921600,
-        romBaudrate: 115200,
-        terminal,
-      });
-      loaderRef.current = loader;
+      let lastError: unknown = null;
+      for (const attempt of attempts) {
+        const transport = new Transport(port, true);
+        transportRef.current = transport;
 
-      setStatus("Connecting to ESP32...");
-      const chip = await loader.main();
-      setChipInfo(chip);
-      setConnected(true);
-      setStatus(`Connected: ${chip}`);
+        const loader = new ESPLoader({
+          transport,
+          // A bit lower than 921600 for more reliable browser flashing.
+          baudrate: 460800,
+          romBaudrate: 115200,
+          terminal,
+        });
+        loaderRef.current = loader;
+
+        setStatus(`Connecting to ESP32 (${attempt.label})...`);
+        try {
+          const chip = await loader.main(attempt.mode);
+          setChipInfo(chip);
+          setConnected(true);
+          setStatus(`Connected: ${chip}`);
+          appendLog(`Connected using ${attempt.label} mode.`);
+          return;
+        } catch (err) {
+          lastError = err;
+          appendLog(`Connect attempt (${attempt.label}) failed: ${err instanceof Error ? err.message : String(err)}`);
+          try {
+            await transport.disconnect();
+          } catch {
+            // ignore cleanup errors between retries
+          }
+          transportRef.current = null;
+          loaderRef.current = null;
+        }
+      }
+
+      throw lastError ?? new Error("Failed to connect with the device");
     } catch (e) {
       /* Clean up the transport/port so a retry doesn't hit "port is already open" */
       try { await transportRef.current?.disconnect(); } catch { /* ignore */ }
       transportRef.current = null;
       loaderRef.current = null;
-      setError(e instanceof Error ? e.message : "Connection failed");
+      const message = e instanceof Error ? e.message : "Connection failed";
+      if (message.includes("Failed to connect with the device")) {
+        setError("Failed to connect. Try: hold BOOT, tap RESET, release RESET, then release BOOT and click Connect again.");
+      } else {
+        setError(message);
+      }
       setConnected(false);
     }
   }
 
-  /** Disconnect from ESP32 */
-  async function handleDisconnect() {
+  async function closeTransport() {
     try {
-      if (transportRef.current) {
-        await transportRef.current.disconnect();
-      }
+      await transportRef.current?.disconnect();
     } catch {
       // ignore disconnect errors
     }
     transportRef.current = null;
     loaderRef.current = null;
+  }
+
+  /** Disconnect from ESP32 */
+  async function handleDisconnect() {
+    await closeTransport();
     setConnected(false);
     setChipInfo("");
     setStatus("");
   }
+
+  useEffect(() => {
+    return () => {
+      void closeTransport();
+    };
+  }, []);
 
   /** Fetch firmware versions hosted under /firmware on this site */
   async function fetchReleases() {
@@ -694,7 +733,10 @@ export function FirmwareFlash(_props: RoutableProps) {
         <div style={{ padding: "1rem", background: "#1e293b", borderRadius: "8px", marginBottom: "1rem", textAlign: "center" }}>
           <p style={{ color: "#22c55e", marginBottom: "0.5rem" }}>Flash complete!</p>
           <button
-            onClick={() => nav("/provision")}
+            onClick={async () => {
+              await closeTransport();
+              nav("/provision");
+            }}
             style={{ padding: "0.5rem 1.5rem", background: "#3b82f6", color: "white", border: "none", borderRadius: "6px", cursor: "pointer" }}
           >
             Set up WiFi
