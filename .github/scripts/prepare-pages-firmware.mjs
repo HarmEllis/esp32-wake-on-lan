@@ -2,9 +2,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const REQUIRED_FILES = [
-  "bootloader-esp32s3.bin",
-  "partition-table-esp32s3.bin",
-  "firmware-esp32s3.bin",
+  "bootloader-esp32.bin",
+  "partition-table-esp32.bin",
+  "firmware-esp32.bin",
 ];
 
 const MAX_RELEASES = Number.parseInt(
