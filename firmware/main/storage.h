@@ -41,3 +41,6 @@ bool storage_has_psk(void);
 
 esp_err_t storage_set_hostname(const char *hostname);
 esp_err_t storage_get_hostname(char *hostname, size_t len);
+
+/** Erase all NVS data (factory reset) */
+esp_err_t storage_factory_reset(void);

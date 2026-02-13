@@ -60,6 +60,18 @@ static void led_task(void *arg)
             }
             s_state = s_prev_state;
             break;
+
+        case LED_RESET_WARN:
+            gpio_set_level(LED_GPIO, 1);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            gpio_set_level(LED_GPIO, 0);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            break;
+
+        case LED_RESET_CONFIRM:
+            gpio_set_level(LED_GPIO, 1);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            break;
         }
     }
 }

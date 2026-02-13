@@ -226,6 +226,14 @@ esp_err_t storage_set_hostname(const char *hostname)
     return err;
 }
 
+esp_err_t storage_factory_reset(void)
+{
+    ESP_LOGW(TAG, "Factory reset: erasing all NVS data");
+    esp_err_t err = nvs_flash_erase();
+    if (err != ESP_OK) return err;
+    return nvs_flash_init();
+}
+
 esp_err_t storage_get_hostname(char *hostname, size_t len)
 {
     nvs_handle_t h;

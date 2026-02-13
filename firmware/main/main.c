@@ -5,6 +5,7 @@
 #include "improv.h"
 #include "auth.h"
 #include "http_server.h"
+#include "button.h"
 #include "esp_log.h"
 #include "mdns.h"
 #include "freertos/FreeRTOS.h"
@@ -40,6 +41,9 @@ void app_main(void)
 
     /* 3. Auth module */
     ESP_ERROR_CHECK(auth_init());
+
+    /* 3b. Boot button (hold 10s = factory reset) */
+    ESP_ERROR_CHECK(button_init());
 
     /* 4. Start Improv WiFi Serial provisioning (always runs) */
     ESP_ERROR_CHECK(improv_start());
