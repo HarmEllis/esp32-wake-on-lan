@@ -3,14 +3,17 @@
 #include "wifi.h"
 #include "led.h"
 #include "esp_log.h"
+#include "esp_vfs_dev.h"
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 
 static const char *TAG = "improv";
 
-#define IMPROV_UART       UART_NUM_0
 #define IMPROV_BUF_SIZE   256
 
 /* Improv Serial protocol constants */
@@ -40,6 +43,46 @@ static const char *TAG = "improv";
 #define ERROR_UNABLE_TO_CONNECT 0x03
 
 static uint8_t s_state = STATE_READY;
+static int s_uart_fd = -1;
+
+/* Low-level UART read/write using file descriptor (VFS).
+ * This avoids uart_driver_install() which would take over UART0
+ * and break the bootloader auto-reset sequence used by esptool. */
+
+static int uart_read_one(uint8_t *byte, int timeout_ms)
+{
+    /* Non-blocking read on the UART fd */
+    int ret = read(s_uart_fd, byte, 1);
+    if (ret == 1) return 1;
+
+    /* If no data, wait and retry */
+    vTaskDelay(pdMS_TO_TICKS(timeout_ms));
+    ret = read(s_uart_fd, byte, 1);
+    return (ret == 1) ? 1 : 0;
+}
+
+static int uart_read_n(uint8_t *buf, int n, int timeout_ms)
+{
+    int total = 0;
+    TickType_t start = xTaskGetTickCount();
+    TickType_t deadline = start + pdMS_TO_TICKS(timeout_ms);
+
+    while (total < n) {
+        int ret = read(s_uart_fd, buf + total, n - total);
+        if (ret > 0) {
+            total += ret;
+        } else {
+            if (xTaskGetTickCount() >= deadline) break;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    return total;
+}
+
+static void uart_write_all(const uint8_t *data, int len)
+{
+    write(s_uart_fd, data, len);
+}
 
 static void send_packet(uint8_t type, const uint8_t *data, uint8_t len)
 {
@@ -72,7 +115,7 @@ static void send_packet(uint8_t type, const uint8_t *data, uint8_t len)
     }
     pkt[pos++] = checksum;
 
-    uart_write_bytes(IMPROV_UART, pkt, pos);
+    uart_write_all(pkt, pos);
 }
 
 static void send_state(uint8_t state)
@@ -238,17 +281,18 @@ static void improv_task(void *arg)
 
     while (1) {
         /* Read bytes looking for "IMPROV" header */
-        int len = uart_read_bytes(IMPROV_UART, buf, 1, pdMS_TO_TICKS(100));
-        if (len <= 0) continue;
+        uint8_t b;
+        if (uart_read_one(&b, 100) != 1) continue;
 
-        if (buf[0] != 'I') continue;
+        if (b != 'I') continue;
 
         /* Try to read the rest of the header */
-        len = uart_read_bytes(IMPROV_UART, buf + 1, 5, pdMS_TO_TICKS(50));
+        buf[0] = b;
+        int len = uart_read_n(buf + 1, 5, 50);
         if (len != 5 || memcmp(buf, IMPROV_HEADER, 6) != 0) continue;
 
         /* Read version, type, length */
-        len = uart_read_bytes(IMPROV_UART, buf, 3, pdMS_TO_TICKS(50));
+        len = uart_read_n(buf, 3, 50);
         if (len != 3) continue;
 
         uint8_t version = buf[0];
@@ -263,13 +307,13 @@ static void improv_task(void *arg)
         /* Read data + checksum */
         uint8_t data[IMPROV_BUF_SIZE];
         if (data_len > 0) {
-            len = uart_read_bytes(IMPROV_UART, data, data_len, pdMS_TO_TICKS(100));
+            len = uart_read_n(data, data_len, 100);
             if (len != data_len) continue;
         }
 
         /* Read checksum byte */
         uint8_t checksum_byte;
-        len = uart_read_bytes(IMPROV_UART, &checksum_byte, 1, pdMS_TO_TICKS(50));
+        len = uart_read_n(&checksum_byte, 1, 50);
         if (len != 1) continue;
 
         /* Verify checksum */
@@ -296,17 +340,14 @@ static void improv_task(void *arg)
 
 esp_err_t improv_start(void)
 {
-    uart_config_t uart_config = {
-        .baud_rate = 115200,
-        .data_bits = UART_DATA_8_BITS,
-        .parity = UART_PARITY_DISABLE,
-        .stop_bits = UART_STOP_BITS_1,
-        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .source_clk = UART_SCLK_DEFAULT,
-    };
-
-    ESP_ERROR_CHECK(uart_param_config(IMPROV_UART, &uart_config));
-    ESP_ERROR_CHECK(uart_driver_install(IMPROV_UART, IMPROV_BUF_SIZE * 2, IMPROV_BUF_SIZE * 2, 0, NULL, 0));
+    /* Open UART0 via VFS (already configured by IDF console).
+     * Using the VFS path avoids uart_driver_install() which would
+     * take over UART0 and interfere with esptool auto-reset. */
+    s_uart_fd = open("/dev/uart/0", O_RDWR | O_NONBLOCK);
+    if (s_uart_fd < 0) {
+        ESP_LOGE(TAG, "Failed to open /dev/uart/0: %d", errno);
+        return ESP_FAIL;
+    }
 
     BaseType_t ret = xTaskCreate(improv_task, "improv", 4096, NULL, 5, NULL);
     return ret == pdPASS ? ESP_OK : ESP_FAIL;

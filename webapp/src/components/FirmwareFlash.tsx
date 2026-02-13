@@ -163,6 +163,10 @@ export function FirmwareFlash(_props: RoutableProps) {
       setConnected(true);
       setStatus(`Connected: ${chip}`);
     } catch (e) {
+      /* Clean up the transport/port so a retry doesn't hit "port is already open" */
+      try { await transportRef.current?.disconnect(); } catch { /* ignore */ }
+      transportRef.current = null;
+      loaderRef.current = null;
       setError(e instanceof Error ? e.message : "Connection failed");
       setConnected(false);
     }
