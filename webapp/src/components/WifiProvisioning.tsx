@@ -70,7 +70,8 @@ export function WifiProvisioning(_props: RoutableProps) {
       // Build RPC command: WiFi settings (0x01)
       const ssidBytes = new TextEncoder().encode(ssid);
       const passBytes = new TextEncoder().encode(password);
-      const rpcData = new Uint8Array(2 + ssidBytes.length + 1 + passBytes.length);
+      // Layout: [cmd, cmd_len, ssid_len, ...ssid, pass_len, ...pass]
+      const rpcData = new Uint8Array(4 + ssidBytes.length + passBytes.length);
       rpcData[0] = 0x01; // command: wifi settings
       rpcData[1] = ssidBytes.length + 1 + passBytes.length; // data length
       rpcData[2] = ssidBytes.length;
