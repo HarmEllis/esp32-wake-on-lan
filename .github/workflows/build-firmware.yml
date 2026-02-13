@@ -45,7 +45,11 @@ jobs:
       - name: Rename binaries
         run: |
           cp firmware/build/esp32-ble-hid-typer.bin firmware-esp32.bin
-          cp firmware/build/firmware.sig firmware-esp32.sig
+          if [ -f firmware/build/firmware.sig ]; then
+            cp firmware/build/firmware.sig firmware-esp32.sig
+          else
+            echo "No signature file, skipping"
+          fi
           cp firmware/build/bootloader/bootloader.bin bootloader-esp32.bin
           cp firmware/build/partition_table/partition-table.bin partition-table-esp32.bin
 
