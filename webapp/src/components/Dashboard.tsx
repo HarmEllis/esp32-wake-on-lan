@@ -18,10 +18,7 @@ export function Dashboard(_props: RoutableProps) {
   const token = getToken();
 
   useEffect(() => {
-    if (!endpoint) {
-      nav("/setup");
-      return;
-    }
+    if (!endpoint) return;
 
     const poll = async () => {
       try {
@@ -72,6 +69,50 @@ export function Dashboard(_props: RoutableProps) {
       setWaking(null);
     }
   };
+
+  /* No device configured yet — show getting-started screen */
+  if (!endpoint) {
+    return (
+      <div style={{ padding: "2rem", maxWidth: "600px", margin: "0 auto" }}>
+        <h2 style={{ margin: "0 0 0.5rem" }}>ESP32 Wake-on-LAN</h2>
+        <p style={{ color: "#94a3b8", marginBottom: "2rem" }}>
+          Wake machines on your network from any browser.
+        </p>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+          <button
+            onClick={() => nav("/flash")}
+            style={{ ...cardBtnStyle, background: "#1e293b" }}
+          >
+            <span style={{ fontSize: "1.1rem", fontWeight: "bold" }}>1. Flash Firmware</span>
+            <span style={{ color: "#94a3b8", fontSize: "0.85rem" }}>
+              Flash the WoL firmware to your ESP32 via USB
+            </span>
+          </button>
+
+          <button
+            onClick={() => nav("/provision")}
+            style={{ ...cardBtnStyle, background: "#1e293b" }}
+          >
+            <span style={{ fontSize: "1.1rem", fontWeight: "bold" }}>2. Set up WiFi</span>
+            <span style={{ color: "#94a3b8", fontSize: "0.85rem" }}>
+              Configure WiFi on the ESP32 via Improv Serial
+            </span>
+          </button>
+
+          <button
+            onClick={() => nav("/setup")}
+            style={{ ...cardBtnStyle, background: "#1e293b" }}
+          >
+            <span style={{ fontSize: "1.1rem", fontWeight: "bold" }}>3. Connect to Device</span>
+            <span style={{ color: "#94a3b8", fontSize: "0.85rem" }}>
+              Enter the device IP and authenticate
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ padding: "2rem", maxWidth: "600px", margin: "0 auto" }}>
@@ -166,4 +207,17 @@ const navBtnStyle: Record<string, string> = {
   borderRadius: "6px",
   cursor: "pointer",
   fontSize: "0.75rem",
+};
+
+const cardBtnStyle: Record<string, string> = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "0.25rem",
+  padding: "1rem 1.25rem",
+  color: "#e2e8f0",
+  border: "1px solid #334155",
+  borderRadius: "8px",
+  cursor: "pointer",
+  textAlign: "left",
+  width: "100%",
 };
