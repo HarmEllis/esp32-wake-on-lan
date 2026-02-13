@@ -2,6 +2,8 @@
 
 A self-hosted Wake-on-LAN controller using an ESP32 and a Progressive Web App.
 
+**Live App:** [https://harmellis.github.io/esp32-wake-on-lan/](https://harmellis.github.io/esp32-wake-on-lan/)
+
 Flash firmware via USB, configure WiFi over serial (Improv protocol), then wake machines from any browser on your LAN or VPN.
 
 ## Architecture
