@@ -1,0 +1,9 @@
+# Target: ESP32 (first model)
+CONFIG_IDF_TARGET="esp32"
+
+# Flash size (4 MB)
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Partition table
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
