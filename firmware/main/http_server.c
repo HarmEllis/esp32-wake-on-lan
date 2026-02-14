@@ -11,6 +11,7 @@
 #include "cJSON.h"
 #include <string.h>
 #include <stdlib.h>
+#include <limits.h>
 
 static const char *TAG = "httpd";
 static httpd_handle_t s_server = NULL;
@@ -60,24 +61,85 @@ static char *read_body(httpd_req_t *req)
     char *buf = malloc(len + 1);
     if (!buf) return NULL;
 
-    int received = httpd_req_recv(req, buf, len);
-    if (received != len) { free(buf); return NULL; }
+    int received = 0;
+    while (received < len) {
+        int ret = httpd_req_recv(req, buf + received, len - received);
+        if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (ret <= 0) {
+            free(buf);
+            return NULL;
+        }
+        received += ret;
+    }
+
     buf[len] = '\0';
     return buf;
 }
 
-static int parse_id_from_uri(httpd_req_t *req, const char *prefix)
+static bool parse_id_from_uri(httpd_req_t *req, const char *prefix, int *id_out)
 {
     const char *uri = req->uri;
-    const char *id_str = uri + strlen(prefix);
-    /* Strip query string if present */
-    char id_buf[8] = {0};
-    int i = 0;
-    while (id_str[i] && id_str[i] != '?' && i < 7) {
-        id_buf[i] = id_str[i];
-        i++;
+    size_t prefix_len = strlen(prefix);
+    if (strncmp(uri, prefix, prefix_len) != 0) return false;
+
+    const char *id_str = uri + prefix_len;
+    if (*id_str == '\0' || *id_str == '?') return false;
+
+    int id = 0;
+    while (*id_str && *id_str != '?') {
+        if (*id_str < '0' || *id_str > '9') return false;
+
+        int digit = *id_str - '0';
+        if (id > (INT_MAX - digit) / 10) return false;
+        id = id * 10 + digit;
+        id_str++;
     }
-    return atoi(id_buf);
+
+    *id_out = id;
+    return true;
+}
+
+static bool uri_path_equals(const char *uri, const char *path)
+{
+    size_t path_len = strlen(path);
+    return strncmp(uri, path, path_len) == 0 &&
+           (uri[path_len] == '\0' || uri[path_len] == '?');
+}
+
+static bool uri_path_starts_with(const char *uri, const char *path_prefix)
+{
+    size_t prefix_len = strlen(path_prefix);
+    return strncmp(uri, path_prefix, prefix_len) == 0;
+}
+
+static bool uri_is_targets_collection(const char *uri)
+{
+    return uri_path_equals(uri, "/api/v1/targets") || uri_path_equals(uri, "/api/v1/targets/");
+}
+
+static bool uri_is_wol_all(const char *uri)
+{
+    return uri_path_equals(uri, "/api/v1/wol/all");
+}
+
+static bool uri_is_target_item(const char *uri)
+{
+    return uri_path_starts_with(uri, "/api/v1/targets/");
+}
+
+static bool uri_is_wol_item(const char *uri)
+{
+    return uri_path_starts_with(uri, "/api/v1/wol/");
+}
+
+static esp_err_t validate_target_id(httpd_req_t *req, int *id_out, const char *prefix)
+{
+    if (!parse_id_from_uri(req, prefix, id_out)) {
+        return send_error(req, 400, "Invalid target id");
+    }
+    return ESP_OK;
 }
 
 static int parse_mac(const char *str, uint8_t mac[6])
@@ -246,7 +308,9 @@ static esp_err_t targets_put_handler(httpd_req_t *req)
 {
     if (!auth_check_request(req)) return send_error(req, 401, "Unauthorized");
 
-    int id = parse_id_from_uri(req, "/api/v1/targets/");
+    int id = 0;
+    esp_err_t id_err = validate_target_id(req, &id, "/api/v1/targets/");
+    if (id_err != ESP_OK) return id_err;
 
     char *body = read_body(req);
     if (!body) return send_error(req, 400, "Invalid body");
@@ -279,7 +343,9 @@ static esp_err_t targets_delete_handler(httpd_req_t *req)
 {
     if (!auth_check_request(req)) return send_error(req, 401, "Unauthorized");
 
-    int id = parse_id_from_uri(req, "/api/v1/targets/");
+    int id = 0;
+    esp_err_t id_err = validate_target_id(req, &id, "/api/v1/targets/");
+    if (id_err != ESP_OK) return id_err;
 
     esp_err_t err = storage_delete_target(id);
     if (err == ESP_ERR_INVALID_ARG) return send_error(req, 404, "Target not found");
@@ -296,7 +362,9 @@ static esp_err_t wol_single_handler(httpd_req_t *req)
 {
     if (!auth_check_request(req)) return send_error(req, 401, "Unauthorized");
 
-    int id = parse_id_from_uri(req, "/api/v1/wol/");
+    int id = 0;
+    esp_err_t id_err = validate_target_id(req, &id, "/api/v1/wol/");
+    if (id_err != ESP_OK) return id_err;
 
     wol_target_t targets[MAX_TARGETS];
     int count = 0;
@@ -424,15 +492,17 @@ static esp_err_t targets_wildcard_handler(httpd_req_t *req)
     if (req->method == HTTP_OPTIONS) return cors_handler(req);
 
     /* POST /api/v1/targets (no trailing ID) */
-    if (strcmp(uri, "/api/v1/targets") == 0 || strcmp(uri, "/api/v1/targets/") == 0) {
+    if (uri_is_targets_collection(uri)) {
         if (req->method == HTTP_GET) return targets_get_handler(req);
         if (req->method == HTTP_POST) return targets_post_handler(req);
         return send_error(req, 400, "Method not allowed");
     }
 
     /* /api/v1/targets/:id */
-    if (req->method == HTTP_PUT) return targets_put_handler(req);
-    if (req->method == HTTP_DELETE) return targets_delete_handler(req);
+    if (uri_is_target_item(uri)) {
+        if (req->method == HTTP_PUT) return targets_put_handler(req);
+        if (req->method == HTTP_DELETE) return targets_delete_handler(req);
+    }
 
     return send_error(req, 404, "Not found");
 }
@@ -443,12 +513,15 @@ static esp_err_t wol_wildcard_handler(httpd_req_t *req)
 
     if (req->method == HTTP_OPTIONS) return cors_handler(req);
 
-    if (strcmp(uri, "/api/v1/wol/all") == 0) {
+    if (uri_is_wol_all(uri)) {
         return wol_all_handler(req);
     }
 
     /* /api/v1/wol/:id */
-    return wol_single_handler(req);
+    if (uri_is_wol_item(uri)) {
+        return wol_single_handler(req);
+    }
+    return send_error(req, 404, "Not found");
 }
 
 /* ── Server setup ────────────────────────────────────────────── */
