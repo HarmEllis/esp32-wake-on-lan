@@ -17,6 +17,11 @@ void led_set_state(led_state_t state)
     s_state = state;
 }
 
+led_state_t led_get_state(void)
+{
+    return s_state;
+}
+
 static void led_task(void *arg)
 {
     gpio_config_t io_conf = {

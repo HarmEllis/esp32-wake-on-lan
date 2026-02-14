@@ -17,3 +17,6 @@ esp_err_t led_init(void);
 
 /** Set the LED state */
 void led_set_state(led_state_t state);
+
+/** Get the current LED state */
+led_state_t led_get_state(void);

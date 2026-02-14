@@ -42,7 +42,7 @@ static void button_task(void *arg)
                 esp_restart();
             } else if (held_ms >= WARN_MS && !warning_active) {
                 ESP_LOGI(TAG, "Reset warning — keep holding to reset");
-                saved_state = LED_OFF; /* will restore after release */
+                saved_state = led_get_state(); /* restore prior indicator after release */
                 led_set_state(LED_RESET_WARN);
                 warning_active = true;
             }
