@@ -95,6 +95,12 @@ esp_err_t storage_get_targets(wol_target_t *targets, int *count)
         return err;
     }
 
+    if (cnt == 0) {
+        *count = 0;
+        nvs_close(h);
+        return ESP_OK;
+    }
+
     size_t blob_len = cnt * sizeof(wol_target_t);
     err = nvs_get_blob(h, KEY_TARGETS, targets, &blob_len);
     if (err == ESP_OK) {
@@ -116,6 +122,11 @@ esp_err_t storage_set_targets(const wol_target_t *targets, int count)
     err = nvs_set_u8(h, KEY_TARGET_CNT, (uint8_t)count);
     if (err == ESP_OK && count > 0) {
         err = nvs_set_blob(h, KEY_TARGETS, targets, count * sizeof(wol_target_t));
+    } else if (err == ESP_OK) {
+        err = nvs_erase_key(h, KEY_TARGETS);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
     }
     if (err == ESP_OK) err = nvs_commit(h);
 
