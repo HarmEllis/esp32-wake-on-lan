@@ -1,7 +1,9 @@
 dependencies:
   idf:
-    version: ">=5.3.0"
+    version: ">=5.5.0"
+  # Pinned to exact versions with dependencies.lock committed, so a build a year
+  # from now resolves the same components as the release it reproduces.
   espressif/mdns:
-    version: "^1.2"
+    version: "==1.9.1"
   espressif/cjson:
-    version: "^1.7"
+    version: "==1.7.19"

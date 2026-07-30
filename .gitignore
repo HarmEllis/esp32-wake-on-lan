@@ -3,7 +3,13 @@ firmware/build/
 firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/managed_components/
-firmware/dependencies.lock
+firmware/test/build/
+firmware/test/sdkconfig
+firmware/test/sdkconfig.old
+firmware/test/managed_components/
+firmware/test/dependencies.lock
+# firmware/dependencies.lock is committed on purpose: it pins the exact managed
+# component revisions a release was built from.
 
 # OTA signing private key (NEVER commit)
 ota_signing_key.pem

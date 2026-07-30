@@ -3,11 +3,16 @@ import { RoutableProps } from "preact-router";
 import { ESPLoader, Transport, FlashOptions } from "esptool-js";
 import { BASE, nav } from "../utils/nav";
 
-/** ESP32 flash offsets */
+/**
+ * ESP32 flash offsets. `firmware` is the start of ota_0 in
+ * firmware/partitions.csv — it moved from 0x10000 to 0x20000 when the single
+ * factory partition was replaced by two OTA slots, so these must be kept in
+ * step with that file or a flashed device will not boot.
+ */
 const OFFSETS = {
   bootloader: 0x1000,
   partitionTable: 0x8000,
-  firmware: 0x10000,
+  firmware: 0x20000,
 } as const;
 
 type FlashSource = "files" | "release";

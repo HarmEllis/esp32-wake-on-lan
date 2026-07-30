@@ -1,77 +1,219 @@
 name: Build Firmware
 
+# Release pipeline. A tag is only published once CI has passed on the exact
+# commit it points at, and only with a signature devices will accept — an
+# unsigned release would be refused by every device that installs it.
 on:
   workflow_dispatch:
     inputs:
       release_tag:
         description: "Tag to build and release (e.g. v1.2.3)"
-        required: false
+        required: true
         type: string
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
+  verify-ci:
+    name: Verify the tag and its CI run
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate the tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+
+          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'; then
+            echo "::error::'$tag' is not a vMAJOR.MINOR.PATCH release tag"
+            exit 1
+          fi
+
+          # git rev-parse would happily resolve a branch of the same name and
+          # publish whatever is on its head, so require an actual tag ref.
+          if ! git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            echo "::error::refs/tags/$tag does not exist"
+            exit 1
+          fi
+
+          sha=$(git rev-list -n 1 "refs/tags/$tag")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag ($sha)"
+
+      - name: Require a successful CI run on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The tagged commit must already have passed CI. Without this the
+          # release build would be the first and only check, on a pipeline whose
+          # whole point is that devices install its output unattended.
+          conclusion=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          if [ "$conclusion" -eq 0 ]; then
+            echo "::error::No successful CI run for ${SHA}. Push the branch and let CI pass before tagging."
+            exit 1
+          fi
+
   build:
+    name: Build and sign
+    needs: verify-ci
     runs-on: ubuntu-latest
     container:
-      image: espressif/idf:v5.3
+      image: espressif/idf:release-v5.5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.release_tag || github.ref }}
+          ref: ${{ needs.verify-ci.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Build firmware
         shell: bash
         run: |
-          source /opt/esp/idf/export.sh
+          set -euo pipefail
+          . /opt/esp/idf/export.sh
           cd firmware
           idf.py set-target esp32
           idf.py build
 
+      - name: Confirm the image reports the tag
+        env:
+          TAG: ${{ needs.verify-ci.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Devices refuse an image whose app descriptor disagrees with the tag
+          # it was published under, so catch that here rather than in the field.
+          # esp_app_desc_t sits right behind the 24-byte image header and its
+          # 8-byte segment header; `version` is 16 bytes into it.
+          python3 - > version.txt <<'PY'
+          with open('firmware/build/esp32-wol.bin', 'rb') as f:
+              f.seek(0x20 + 0x10)
+              print(f.read(32).split(b'\0')[0].decode(), end='')
+          PY
+          version=$(cat version.txt)
+          echo "image version: $version, tag: $TAG"
+          case "$version" in
+            "$TAG"|"${TAG#v}"|"$TAG"-*|"${TAG#v}"-*) ;;
+            *) echo "::error::Image reports '$version', expected '$TAG'"; exit 1 ;;
+          esac
+
       - name: Sign firmware for OTA
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        shell: bash
         run: |
-          if [ -z "$OTA_SIGNING_KEY" ]; then
-            echo "OTA_SIGNING_KEY not set, skipping signing"
-            exit 0
+          set -euo pipefail
+          if [ -z "${OTA_SIGNING_KEY:-}" ]; then
+            # Publishing unsigned would produce a release every device rejects.
+            echo "::error::OTA_SIGNING_KEY is not set; refusing to publish an unsigned release"
+            exit 1
           fi
-          echo "$OTA_SIGNING_KEY" > ota_signing_key.pem
-          openssl dgst -sha256 -sign ota_signing_key.pem \
+          printf '%s\n' "$OTA_SIGNING_KEY" > /tmp/ota_signing_key.pem
+          openssl dgst -sha256 -sign /tmp/ota_signing_key.pem \
               -out firmware/build/firmware.sig \
               firmware/build/esp32-wol.bin
-          rm ota_signing_key.pem
 
-      - name: Rename binaries
+          # Verify against the committed public key — the same one embedded in
+          # the image — so a rotated or mismatched secret fails here.
+          openssl dgst -sha256 -verify firmware/ota_signing_pubkey.pem \
+              -signature firmware/build/firmware.sig \
+              firmware/build/esp32-wol.bin
+
+          # And prove that key really is inside the image, not just in the repo.
+          python3 - <<'PY'
+          import re, sys
+          pem = open('firmware/ota_signing_pubkey.pem','rb').read().strip()
+          blob = open('firmware/build/esp32-wol.bin','rb').read()
+          body = b''.join(pem.splitlines()[1:-1])
+          if body not in blob.replace(b'\r\n', b'\n'):
+              sys.exit("::error::The embedded public key does not match ota_signing_pubkey.pem")
+          print("embedded public key matches")
+          PY
+          rm -f /tmp/ota_signing_key.pem
+
+      - name: Collect release assets
+        shell: bash
         run: |
-          cp firmware/build/esp32-wol.bin firmware-esp32.bin
-          if [ -f firmware/build/firmware.sig ]; then
-            cp firmware/build/firmware.sig firmware-esp32.sig
-          else
-            echo "No signature file, skipping"
-          fi
-          cp firmware/build/bootloader/bootloader.bin bootloader-esp32.bin
-          cp firmware/build/partition_table/partition-table.bin partition-table-esp32.bin
+          set -euo pipefail
+          mkdir -p dist
+          cp firmware/build/esp32-wol.bin                      dist/firmware-esp32.bin
+          cp firmware/build/firmware.sig                       dist/firmware-esp32.sig
+          cp firmware/build/bootloader/bootloader.bin          dist/bootloader-esp32.bin
+          cp firmware/build/partition_table/partition-table.bin dist/partition-table-esp32.bin
+          cd dist && sha256sum ./* > SHA256SUMS && cat SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+      - name: Refuse an incomplete asset set
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in firmware-esp32.bin firmware-esp32.sig \
+                   bootloader-esp32.bin partition-table-esp32.bin SHA256SUMS; do
+            [ -s "dist/$f" ] || { echo "::error::dist/$f is missing or empty"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: firmware-esp32
-          path: |
-            firmware-esp32.bin
-            firmware-esp32.sig
-            bootloader-esp32.bin
-            partition-table-esp32.bin
+          path: dist/
+          if-no-files-found: error
 
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    name: Publish the release
+    needs: [verify-ci, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-          files: firmware-esp32/*
+          name: firmware-esp32
+          path: dist
+
+      - name: Is there already a curated release?
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-ci.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A hand-written draft is the normal path: notes are curated first,
+          # then the tag is pushed. Generating notes over it would throw the
+          # curated text away.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
+        with:
+          tag_name: ${{ needs.verify-ci.outputs.tag }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ steps.existing.outputs.generate == 'true' }}

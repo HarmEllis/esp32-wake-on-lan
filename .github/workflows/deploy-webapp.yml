@@ -1,9 +1,12 @@
 name: Deploy Webapp
 
+# Runs after a release is published. workflow_run only tells us the whole
+# "Build Firmware" run succeeded, which was true even when the release job was
+# skipped; keying off release/published means the assets the page links to
+# actually exist.
 on:
-  workflow_run:
-    workflows: ["Build Firmware"]
-    types: [completed]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -22,11 +25,6 @@ concurrency:
 
 jobs:
   deploy:
-    if: |
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push') ||
-      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-latest
     env:
       PAGES_ARTIFACT_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
@@ -36,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.workflow_run.head_sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
 
       - uses: actions/setup-node@v4
         with:

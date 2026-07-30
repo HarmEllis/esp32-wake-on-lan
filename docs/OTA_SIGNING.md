@@ -20,12 +20,16 @@ openssl ec -in ota_signing_key.pem -pubout -out firmware/ota_signing_pubkey.pem
 ```bash
 openssl dgst -sha256 -sign ota_signing_key.pem \
     -out firmware/build/firmware.sig \
-    firmware/build/esp32-ble-hid-typer.bin
+    firmware/build/esp32-wol.bin
 ```
 
 ## CI/CD
 
-The `build-firmware.yml` GitHub Action signs firmware automatically using the `OTA_SIGNING_KEY` secret. Add the private key to your repository's GitHub Secrets:
+The `build-firmware.yml` GitHub Action signs firmware automatically using the `OTA_SIGNING_KEY` secret, and **fails the release if that secret is missing**. Publishing unsigned would produce a release every device refuses, which is worse than no release at all.
+
+CI also verifies the fresh signature against the committed public key and checks that the key embedded in the built image is the same one, so a rotated or mismatched secret is caught before publication.
+
+Add the private key to your repository's GitHub Secrets:
 
 1. Go to **Settings > Secrets and variables > Actions**
 2. Click **New repository secret**

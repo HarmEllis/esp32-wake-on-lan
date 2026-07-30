@@ -1,4 +1,14 @@
 # Name,   Type, SubType, Offset,   Size,     Flags
+# Two equally sized app slots, so an update is written to the inactive one and
+# the bootloader can roll back. Each is 0x1F0000 — the same size the single
+# factory partition used to be — and ota_0 starts on a 64 KiB boundary as app
+# images require. The table ends exactly at 0x400000 (4 MB).
+#
+# This layout moves the app, so a device running the old single-slot firmware
+# has to be flashed over USB once. The build that enables OTA cannot itself
+# arrive over OTA.
 nvs,      data, nvs,     0x9000,   0x6000,
-phy_init, data, phy,     0xf000,   0x1000,
-factory,  app,  factory, 0x10000,  0x1F0000,
+otadata,  data, ota,     0xF000,   0x2000,
+phy_init, data, phy,     0x11000,  0x1000,
+ota_0,    app,  ota_0,   0x20000,  0x1F0000,
+ota_1,    app,  ota_1,   0x210000, 0x1F0000,

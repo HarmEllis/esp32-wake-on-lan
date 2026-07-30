@@ -1,7 +1,7 @@
 # ESP32 BLE HID Typer — DevContainer Dockerfile
 #
 # Base: Microsoft devcontainer with Node.js 24 LTS (Debian Bookworm)
-# Added: ESP-IDF v5.3 with toolchain for ESP32-S3
+# Added: ESP-IDF v5.5 with toolchain for ESP32
 #
 # This container is for building only. Flashing and serial monitoring
 # happen via the browser (Web Serial API), so no USB passthrough is needed.
@@ -14,7 +14,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # 1. Install ESP-IDF system prerequisites
 #
 # Based on the official Espressif IDF Docker image:
-# https://github.com/espressif/esp-idf/blob/v5.3/tools/docker/Dockerfile
+# https://github.com/espressif/esp-idf/blob/v5.5/tools/docker/Dockerfile
 # --------------------------------------------------------------------------
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -47,14 +47,14 @@ RUN apt-get update \
     && update-alternatives --install /usr/bin/python python /usr/bin/python3 10
 
 # --------------------------------------------------------------------------
-# 2. Clone ESP-IDF v5.3 (shallow clone to save space)
+# 2. Clone ESP-IDF v5.5 (shallow clone to save space)
 # --------------------------------------------------------------------------
 ENV IDF_PATH=/opt/esp/idf
 ENV IDF_TOOLS_PATH=/opt/esp
 
 RUN git clone --recursive \
         --depth=1 --shallow-submodules \
-        -b v5.3 \
+        -b v5.5 \
         https://github.com/espressif/esp-idf.git \
         ${IDF_PATH} \
     && git config --system --add safe.directory ${IDF_PATH}
