@@ -8,9 +8,20 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
-# WiFi
-CONFIG_ESP_WIFI_SSID=""
-CONFIG_ESP_WIFI_PASSWORD=""
+# WiFi: 802.11k/v + MBO. Without these the rm_enabled/btm_enabled flags in the
+# station config are inert, so the AP cannot steer us between access points.
+CONFIG_ESP_WIFI_11KV_SUPPORT=y
+CONFIG_ESP_WIFI_MBO_SUPPORT=y
+
+# Task watchdog. The WiFi supervisor subscribes after init and resets the timer
+# every state-machine tick (250 ms), so a wedged supervisor forces a reset.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+
+# Gratuitous ARP so switches and APs relearn our MAC quickly after a roam
+CONFIG_LWIP_ESP_GRATUITOUS_ARP=y
+CONFIG_LWIP_GARP_TMR_INTERVAL=60
 
 # HTTP server: wildcard URI matching, larger header buffer for CORS browser requests
 CONFIG_HTTPD_URI_MATCH_WILDCARD=y

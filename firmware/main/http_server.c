@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
 #include "cJSON.h"
 #include <string.h>
 #include <stdlib.h>
@@ -15,7 +16,6 @@
 
 static const char *TAG = "httpd";
 static httpd_handle_t s_server = NULL;
-static int64_t s_start_time = 0;
 
 /* ── Helpers ────────────────────────────────────────────────── */
 
@@ -36,6 +36,7 @@ static esp_err_t send_json(httpd_req_t *req, int status, cJSON *json)
                                 status == 401 ? "401 Unauthorized" :
                                 status == 404 ? "404 Not Found" :
                                 status == 429 ? "429 Too Many Requests" :
+                                status == 503 ? "503 Service Unavailable" :
                                 "500 Internal Server Error");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
@@ -170,18 +171,66 @@ static esp_err_t cors_handler(httpd_req_t *req)
 
 /* ── Health ──────────────────────────────────────────────────── */
 
+static const char *reset_reason_str(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "poweron";
+    case ESP_RST_SW:       return "sw";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:  return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT:      return "wdt";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_DEEPSLEEP:return "deepsleep";
+    case ESP_RST_EXT:      return "ext";
+    default:               return "unknown";
+    }
+}
+
 static esp_err_t health_handler(httpd_req_t *req)
 {
+    wifi_stats_t w;
+    wifi_get_stats(&w);
+
+    const esp_app_desc_t *app = esp_app_get_description();
+
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "status", "ok");
-    cJSON_AddNumberToObject(j, "uptime_s", (double)(esp_timer_get_time() - s_start_time) / 1000000.0);
-    cJSON_AddNumberToObject(j, "rssi", wifi_get_rssi());
+    cJSON_AddStringToObject(j, "version",
+                            (app && app->version[0]) ? app->version : "dev");
+    /* Time since boot, not since the HTTP server started — the server can be
+     * (re)started later and that must not look like a reboot. */
+    cJSON_AddNumberToObject(j, "uptime_s",
+                            (double)esp_timer_get_time() / 1000000.0);
     cJSON_AddNumberToObject(j, "free_heap", (double)esp_get_free_heap_size());
-
-    char ip[16];
-    wifi_get_ip_str(ip, sizeof(ip));
-    cJSON_AddStringToObject(j, "ip", ip);
+    cJSON_AddStringToObject(j, "reset_reason", reset_reason_str());
     cJSON_AddBoolToObject(j, "psk_configured", storage_has_psk());
+
+    cJSON_AddBoolToObject(j, "wifi_connected", w.connected);
+    cJSON_AddStringToObject(j, "ip", w.ip);
+    cJSON_AddStringToObject(j, "ssid", w.ssid);
+    cJSON_AddStringToObject(j, "bssid", w.bssid);
+    cJSON_AddNumberToObject(j, "channel", w.channel);
+    cJSON_AddNumberToObject(j, "rssi", w.rssi);
+    cJSON_AddNumberToObject(j, "wifi_uptime_s", w.wifi_uptime_s);
+    cJSON_AddNumberToObject(j, "disconnect_count", w.disconnect_count);
+    cJSON_AddNumberToObject(j, "reconnect_count", w.reconnect_count);
+    cJSON_AddNumberToObject(j, "roam_count", w.roam_count);
+    cJSON_AddNumberToObject(j, "last_disconnect_reason", w.last_disconnect_reason);
+
+    /* Present only after a deliberate recovery restart, so the reboot does not
+     * destroy the evidence of why it happened. */
+    if (w.recovery_valid) {
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddStringToObject(r, "cause", w.recovery_cause);
+        cJSON_AddNumberToObject(r, "outage_s", w.recovery_outage_s);
+        cJSON_AddNumberToObject(r, "attempts", w.recovery_attempts);
+        cJSON_AddNumberToObject(r, "last_disconnect_reason", w.recovery_reason);
+        cJSON_AddStringToObject(r, "bssid", w.recovery_bssid);
+        cJSON_AddNumberToObject(r, "channel", w.recovery_channel);
+        cJSON_AddNumberToObject(r, "rssi", w.recovery_rssi);
+        cJSON_AddItemToObject(j, "last_recovery", r);
+    }
 
     return send_json(req, 200, j);
 }
@@ -444,17 +493,28 @@ static esp_err_t settings_wifi_handler(httpd_req_t *req)
         return send_error(req, 400, "Missing ssid");
     }
 
-    storage_set_wifi_creds(ssid, pass ? pass : "");
+    esp_err_t err = storage_set_wifi_creds(ssid, pass ? pass : "");
     cJSON_Delete(j);
+    if (err != ESP_OK) {
+        /* Reporting success here would leave the device reconnecting with the
+         * old credentials while the caller believes the new ones took. */
+        ESP_LOGE(TAG, "Failed to store WiFi credentials: %s", esp_err_to_name(err));
+        return send_error(req, 500, "Failed to store credentials");
+    }
 
-    /* Respond before reconnecting */
+    /* Hand the reconnect to the WiFi supervisor. Doing it inline would block
+     * this task for the whole connect attempt and tear down the very TCP
+     * connection the response is written to. Queue it before replying so a
+     * full queue is reported as an error rather than a false success. */
+    err = wifi_reconnect_async();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to queue reconnect: %s", esp_err_to_name(err));
+        return send_error(req, 503, "Reconnect not queued, retry");
+    }
+
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "status", "reconnecting");
-    send_json(req, 200, resp);
-
-    /* Trigger reconnect in background */
-    wifi_reconnect();
-    return ESP_OK;
+    return send_json(req, 200, resp);
 }
 
 static esp_err_t settings_psk_handler(httpd_req_t *req)
@@ -528,12 +588,13 @@ static esp_err_t wol_wildcard_handler(httpd_req_t *req)
 
 esp_err_t http_server_start(void)
 {
-    s_start_time = esp_timer_get_time();
-
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 16;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.stack_size = 8192;
+    /* Recycle the least-recently-used connection instead of refusing new ones
+     * when clients vanish without closing — common after a WiFi drop. */
+    config.lru_purge_enable = true;
 
     esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) {
