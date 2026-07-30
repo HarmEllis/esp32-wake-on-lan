@@ -4,6 +4,7 @@
 #include "wifi.h"
 #include "wol.h"
 #include "led.h"
+#include "ota_client.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -35,6 +36,8 @@ static esp_err_t send_json(httpd_req_t *req, int status, cJSON *json)
                                 status == 400 ? "400 Bad Request" :
                                 status == 401 ? "401 Unauthorized" :
                                 status == 404 ? "404 Not Found" :
+                                status == 202 ? "202 Accepted" :
+                                status == 409 ? "409 Conflict" :
                                 status == 429 ? "429 Too Many Requests" :
                                 status == 503 ? "503 Service Unavailable" :
                                 "500 Internal Server Error");
@@ -479,6 +482,12 @@ static esp_err_t settings_wifi_handler(httpd_req_t *req)
 {
     if (!auth_check_request(req)) return send_error(req, 401, "Unauthorized");
 
+    /* Dropping the link mid-install would abort the download and leave a
+     * half-written slot, so credential changes wait until OTA is idle. */
+    if (ota_client_is_busy()) {
+        return send_error(req, 409, "Firmware update in progress");
+    }
+
     char *body = read_body(req);
     if (!body) return send_error(req, 400, "Invalid body");
 
@@ -584,12 +593,64 @@ static esp_err_t wol_wildcard_handler(httpd_req_t *req)
     return send_error(req, 404, "Not found");
 }
 
+/* ── OTA ─────────────────────────────────────────────────────── */
+
+static esp_err_t ota_status_handler(httpd_req_t *req)
+{
+    if (!auth_check_request(req)) return send_error(req, 401, "Unauthorized");
+
+    ota_status_t st;
+    ota_client_get_status(&st);
+
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "state", ota_state_name(st.state));
+    cJSON_AddStringToObject(j, "running_version", st.running_version);
+    cJSON_AddStringToObject(j, "latest_version", st.latest_version);
+    cJSON_AddBoolToObject(j, "checked", st.checked);
+    cJSON_AddBoolToObject(j, "update_available", st.update_available);
+    cJSON_AddNumberToObject(j, "progress_pct", st.progress_pct);
+    cJSON_AddNumberToObject(j, "downloaded", st.downloaded);
+    cJSON_AddNumberToObject(j, "image_size", st.image_size);
+    cJSON_AddBoolToObject(j, "pending_verify", st.pending_verify);
+    cJSON_AddBoolToObject(j, "network_validated", st.network_validated);
+    cJSON_AddStringToObject(j, "message", st.message);
+    return send_json(req, 200, j);
+}
+
+/* Both of these hand the work to the OTA task and return immediately: a check
+ * makes a TLS request to GitHub and an install streams two megabytes, neither
+ * of which belongs in the httpd task. Poll /api/v1/ota/status for the outcome. */
+static esp_err_t ota_start(httpd_req_t *req, bool install)
+{
+    if (!auth_check_request(req)) return send_error(req, 401, "Unauthorized");
+
+    if (!wifi_is_connected()) {
+        return send_error(req, 503, "No network connection");
+    }
+
+    esp_err_t err = install ? ota_client_request_update()
+                            : ota_client_request_check();
+    if (err == ESP_ERR_NOT_FINISHED) {
+        return send_error(req, 409, "An update operation is already running");
+    }
+    if (err != ESP_OK) {
+        return send_error(req, 503, "OTA client unavailable");
+    }
+
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "status", install ? "updating" : "checking");
+    return send_json(req, 202, j);
+}
+
+static esp_err_t ota_check_handler(httpd_req_t *req)  { return ota_start(req, false); }
+static esp_err_t ota_update_handler(httpd_req_t *req) { return ota_start(req, true); }
+
 /* ── Server setup ────────────────────────────────────────────── */
 
 esp_err_t http_server_start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 16;
+    config.max_uri_handlers = 20;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.stack_size = 8192;
     /* Recycle the least-recently-used connection instead of refusing new ones
@@ -647,6 +708,14 @@ esp_err_t http_server_start(void)
     httpd_register_uri_handler(s_server, &settings_wifi);
     httpd_uri_t settings_psk = { .uri = "/api/v1/settings/psk", .method = HTTP_PUT, .handler = settings_psk_handler };
     httpd_register_uri_handler(s_server, &settings_psk);
+
+    /* OTA */
+    httpd_uri_t ota_status = { .uri = "/api/v1/ota/status", .method = HTTP_GET, .handler = ota_status_handler };
+    httpd_register_uri_handler(s_server, &ota_status);
+    httpd_uri_t ota_check = { .uri = "/api/v1/ota/check", .method = HTTP_POST, .handler = ota_check_handler };
+    httpd_register_uri_handler(s_server, &ota_check);
+    httpd_uri_t ota_update = { .uri = "/api/v1/ota/update", .method = HTTP_POST, .handler = ota_update_handler };
+    httpd_register_uri_handler(s_server, &ota_update);
 
     ESP_LOGI(TAG, "HTTP server started on port 80");
     return ESP_OK;

@@ -5,6 +5,7 @@ import type {
   AuthChallenge,
   AuthToken,
   WolResponse,
+  OtaStatus,
 } from "../types/api";
 import { getEndpoint, getToken, setToken, clearToken, getPsk } from "./storage";
 
@@ -172,6 +173,20 @@ export async function updatePsk(psk: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ psk }),
   });
+}
+
+// OTA. check and update are accepted with 202 and run on the device; poll
+// getOtaStatus() for the outcome rather than waiting on the request.
+export async function getOtaStatus(): Promise<OtaStatus> {
+  return apiFetch("/api/v1/ota/status");
+}
+
+export async function checkForUpdate(): Promise<{ status: string }> {
+  return apiFetch("/api/v1/ota/check", { method: "POST" });
+}
+
+export async function installUpdate(): Promise<{ status: string }> {
+  return apiFetch("/api/v1/ota/update", { method: "POST" });
 }
 
 // Auth (explicit login)

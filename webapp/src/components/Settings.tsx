@@ -1,10 +1,18 @@
 import { useState, useEffect } from "preact/hooks";
 import { RoutableProps } from "preact-router";
 import { PageHeader } from "./PageHeader";
-import { getSettings, getHealth, updateWifi, updatePsk } from "../utils/api";
+import {
+  getSettings,
+  getHealth,
+  updateWifi,
+  updatePsk,
+  getOtaStatus,
+  checkForUpdate,
+  installUpdate,
+} from "../utils/api";
 import { clearToken, setEndpoint, getEndpoint } from "../utils/storage";
 import { nav } from "../utils/nav";
-import type { DeviceSettings, DeviceHealth } from "../types/api";
+import type { DeviceSettings, DeviceHealth, OtaStatus } from "../types/api";
 
 export function Settings(_props: RoutableProps) {
   const [settings, setSettings] = useState<DeviceSettings | null>(null);
@@ -19,6 +27,10 @@ export function Settings(_props: RoutableProps) {
   // PSK form
   const [newPsk, setNewPsk] = useState("");
 
+  // Firmware update
+  const [ota, setOta] = useState<OtaStatus | null>(null);
+  const [otaUnavailable, setOtaUnavailable] = useState(false);
+
   useEffect(() => {
     const load = async () => {
       try {
@@ -31,6 +43,62 @@ export function Settings(_props: RoutableProps) {
     };
     load();
   }, []);
+
+  // The device does the work and answers 202 immediately, so its state only
+  // becomes visible by polling. Poll fast while something is running and back
+  // off to a slow heartbeat when it is idle.
+  useEffect(() => {
+    if (otaUnavailable) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const tick = async () => {
+      try {
+        const st = await getOtaStatus();
+        if (cancelled) return;
+        setOta(st);
+        const busy =
+          st.state === "checking" ||
+          st.state === "downloading" ||
+          st.state === "verifying" ||
+          st.state === "ready_to_reboot";
+        timer = setTimeout(tick, busy ? 1000 : 15000);
+      } catch {
+        if (cancelled) return;
+        // Firmware without the OTA endpoints, or the device rebooting into the
+        // new image. Either way, stop polling rather than spamming errors.
+        setOtaUnavailable(true);
+      }
+    };
+
+    tick();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [otaUnavailable]);
+
+  const handleOtaCheck = async () => {
+    setError("");
+    setSuccess("");
+    try {
+      await checkForUpdate();
+      setSuccess("Checking GitHub for a newer release...");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Update check failed");
+    }
+  };
+
+  const handleOtaInstall = async () => {
+    setError("");
+    setSuccess("");
+    try {
+      await installUpdate();
+      setSuccess("Installing. The device restarts when it is done.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Update failed to start");
+    }
+  };
 
   const handleWifiUpdate = async () => {
     if (!newSsid) { setError("SSID is required"); return; }
@@ -131,6 +199,56 @@ export function Settings(_props: RoutableProps) {
           </button>
         </div>
       </div>
+
+      {/* Firmware update */}
+      {ota && (
+        <div style={{ padding: "1rem", background: "#1e293b", borderRadius: "8px", marginBottom: "1rem" }}>
+          <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Firmware</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "0.4rem 1rem", fontSize: "0.85rem", marginBottom: "0.75rem" }}>
+            <span style={{ color: "#64748b" }}>Installed:</span>
+            <span style={{ fontFamily: "monospace" }}>{ota.running_version || "unknown"}</span>
+            {ota.checked && (
+              <>
+                <span style={{ color: "#64748b" }}>Latest:</span>
+                <span style={{ fontFamily: "monospace" }}>{ota.latest_version || "unknown"}</span>
+              </>
+            )}
+            <span style={{ color: "#64748b" }}>Status:</span>
+            <span>{ota.message || ota.state}</span>
+          </div>
+
+          {ota.state === "downloading" && (
+            <div style={{ height: "6px", background: "#0f172a", borderRadius: "3px", marginBottom: "0.75rem" }}>
+              <div style={{ height: "100%", width: `${ota.progress_pct}%`, background: "#3b82f6", borderRadius: "3px" }} />
+            </div>
+          )}
+
+          {ota.pending_verify && (
+            <p style={{ color: "#f59e0b", fontSize: "0.8rem", marginTop: 0 }}>
+              This image has not confirmed itself yet; the device would roll back on the next restart.
+            </p>
+          )}
+
+          <div style={{ display: "flex", gap: "0.5rem" }}>
+            <button
+              onClick={handleOtaCheck}
+              disabled={ota.state !== "idle" && ota.state !== "failed"}
+              style={{ ...btnStyle, background: "#334155" }}
+            >
+              Check for Updates
+            </button>
+            {ota.update_available && (
+              <button
+                onClick={handleOtaInstall}
+                disabled={ota.state !== "idle" && ota.state !== "failed"}
+                style={{ ...btnStyle, background: "#3b82f6" }}
+              >
+                Install {ota.latest_version}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Disconnect */}
       <button onClick={handleDisconnect} style={{ ...btnStyle, background: "#991b1b", width: "100%" }}>

@@ -6,6 +6,7 @@
 #include "auth.h"
 #include "http_server.h"
 #include "button.h"
+#include "ota_client.h"
 #include "esp_log.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -121,15 +122,45 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &got_ip_handler, NULL, NULL));
 
+    /* Whether every local subsystem came up. It decides, further down, if a
+     * freshly installed image is allowed to confirm itself. */
+    bool self_test_ok = true;
+
     err = wifi_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "WiFi start failed: %s", esp_err_to_name(err));
+        self_test_ok = false;
     }
 
     /* 5b. Improv Serial provisioning, started only after the WiFi stack is up.
      *     A host that sends credentials the instant the port opens would
      *     otherwise have them stored and then be told provisioning failed. */
     ESP_ERROR_CHECK(improv_start());
+
+    /* 5c. OTA worker. */
+    err = ota_client_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "OTA client start failed: %s", esp_err_to_name(err));
+        self_test_ok = false;
+    }
+
+    /* Everything above is the local self-test: NVS opened, the LED, auth and
+     * button drivers came up, the WiFi supervisor and the OTA worker started,
+     * and the app descriptor is readable. That is the whole basis on which a
+     * freshly installed image confirms itself — deliberately not connectivity,
+     * because an image that boots during an AP outage is still a healthy image
+     * and rolling it back would be exactly wrong.
+     *
+     * If any of it failed, say nothing: the bootloader then rolls back on the
+     * next restart, which is precisely what a new image that broke the WiFi
+     * stack or the updater deserves. Confirming it here would strand the
+     * device on firmware that cannot be reached or replaced. */
+    if (self_test_ok) {
+        ota_client_mark_image_valid();
+    } else {
+        ESP_LOGE(TAG, "Local self-tests failed; leaving the image unconfirmed "
+                      "so the bootloader can roll back");
+    }
 
     /* 6. Bring the network services up on the first IP, not on a poll loop.
      *    They stay up across later reconnects: httpd listens on INADDR_ANY and
@@ -178,6 +209,9 @@ void app_main(void)
         bool ok = http_server_is_running() && start_mdns();
 
         if (ok) {
+            /* Recorded for observability only; the rollback decision was
+             * already made from local self-tests at boot. */
+            ota_client_note_network_up();
             retry_ms = 0;
             svc_retry_ms = 0;
         } else {

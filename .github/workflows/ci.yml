@@ -1,0 +1,113 @@
+name: CI
+
+# Pre-merge gate. Everything a release depends on is proven here, on the same
+# ESP-IDF image the release job uses, so a tag can never be the first time a
+# build is attempted.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: Firmware build and OTA guards
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v5.5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # The version is baked in from `git describe`, so the build needs the
+          # tags and enough history to reach the most recent one.
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build firmware
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          cd firmware
+          idf.py set-target esp32
+          idf.py build
+
+      - name: OTA layout guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd firmware
+
+          # An OTA-capable image needs two app slots and the custom table that
+          # defines them. Losing either silently turns updates off.
+          grep -q '^CONFIG_PARTITION_TABLE_CUSTOM=y' sdkconfig
+          grep -qE '^ota_0,\s*app,\s*ota_0' partitions.csv
+          grep -qE '^ota_1,\s*app,\s*ota_1' partitions.csv
+          grep -qE '^otadata,\s*data,\s*ota' partitions.csv
+          grep -q '^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' sdkconfig
+
+          # Headroom, not just "it fits". An image that only just fits leaves no
+          # room for the next feature and turns a release into a crisis.
+          # Field 5 is the slot size, written as 0x… — bash arithmetic reads
+          # that directly.
+          slot=$(( $(grep -E '^ota_0,' partitions.csv | cut -d, -f5 | tr -d ' ') ))
+          size=$(stat -c %s build/esp32-wol.bin)
+          margin=$(( slot - size ))
+          echo "image ${size} B, slot ${slot} B, margin ${margin} B"
+          if [ "$margin" -lt 65536 ]; then
+            echo "::error::Less than 64 KiB of headroom in the OTA slot"
+            exit 1
+          fi
+
+      - name: Component sizes
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          cd firmware && idf.py size-components
+
+      - name: Signing key sanity
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A malformed public key would only surface when a device refuses an
+          # update, long after the release went out.
+          openssl ec -pubin -in firmware/ota_signing_pubkey.pem -noout
+
+  host-tests:
+    name: Host unit tests
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v5.5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Run the OTA trust-anchor tests
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          cd firmware/test
+          idf.py --preview set-target linux
+          idf.py build
+          ./build/ota_version_host_test.elf
+
+  webapp:
+    name: Webapp build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+      - run: npm ci
+        working-directory: webapp
+      - run: npm run build
+        working-directory: webapp

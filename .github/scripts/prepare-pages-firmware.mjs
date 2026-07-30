@@ -1,10 +1,13 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+// The signature is not optional: a release without one is one no device will
+// install, so it must not appear in the flasher's dropdown either.
 const REQUIRED_FILES = [
   "bootloader-esp32.bin",
   "partition-table-esp32.bin",
   "firmware-esp32.bin",
+  "firmware-esp32.sig",
 ];
 
 const MAX_RELEASES = Number.parseInt(
