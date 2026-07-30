@@ -26,7 +26,9 @@ OTA on cannot itself arrive over OTA.
   slug, so a hostile response can at most name a different tag of this
   repository. Updates are upgrade-only, the ECDSA P-256 signature is verified
   before the boot partition is switched, and the image's own version has to
-  agree with the tag it was published under.
+  agree with the tag it was published under. A new image confirms itself only
+  after every local subsystem has started; if one fails, the bootloader rolls
+  back.
 - `GET /api/v1/ota/status`, `POST /api/v1/ota/check` and
   `POST /api/v1/ota/update`. The last two answer 202 and run on a worker task;
   poll the status endpoint for progress.

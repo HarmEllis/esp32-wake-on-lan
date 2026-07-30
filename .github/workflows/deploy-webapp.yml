@@ -1,16 +1,24 @@
 name: Deploy Webapp
 
-# Runs after a release is published. workflow_run only tells us the whole
-# "Build Firmware" run succeeded, which was true even when the release job was
-# skipped; keying off release/published means the assets the page links to
-# actually exist.
+# Called by build-firmware.yml once the release job has published its assets,
+# and available on its own for a manual redeploy.
+#
+# This is a reusable workflow rather than a `release: published` trigger on
+# purpose: releases created with the default GITHUB_TOKEN do not start new
+# workflow runs, so that trigger would simply never fire. The old
+# `workflow_run` coupling did fire, but only told us the whole "Build Firmware"
+# run succeeded — which was also true when the release job never ran.
 on:
-  release:
-    types: [published]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       release_tag:
         description: "Tag to deploy (e.g. v1.2.3)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag to deploy (e.g. v1.2.3). Defaults to the latest release."
         required: false
         type: string
 
@@ -32,11 +40,13 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
+          # An empty tag on a manual run checks out the default branch, which is
+          # what "just rebuild the page" should do.
+          ref: ${{ inputs.release_tag }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: 24
 
@@ -49,12 +59,12 @@ jobs:
       - name: Install and build
         run: cd webapp && npm ci && npm run build
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v3.0.1
         with:
           name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: webapp/dist
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
         with:
           artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}

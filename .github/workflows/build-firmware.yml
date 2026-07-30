@@ -20,6 +20,11 @@ jobs:
   verify-ci:
     name: Verify the tag and its CI run
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Listing workflow runs needs this; the workflow default of contents-only
+      # would make the gh api call below fail with 403 rather than gate anything.
+      actions: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
@@ -41,8 +46,13 @@ jobs:
             tag="${GITHUB_REF_NAME}"
           fi
 
-          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'; then
-            echo "::error::'$tag' is not a vMAJOR.MINOR.PATCH release tag"
+          # Strictly canonical, with no pre-release suffix. The device's own
+          # parser (firmware/main/ota_version.c) accepts nothing else, and
+          # /releases/latest would happily hand a v1.2.3-rc1 release to every
+          # device, which would then refuse it and report no update at all until
+          # a canonical release followed.
+          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$tag' is not a canonical vMAJOR.MINOR.PATCH release tag"
             exit 1
           fi
 
@@ -146,11 +156,12 @@ jobs:
 
           # And prove that key really is inside the image, not just in the repo.
           python3 - <<'PY'
-          import re, sys
-          pem = open('firmware/ota_signing_pubkey.pem','rb').read().strip()
-          blob = open('firmware/build/esp32-wol.bin','rb').read()
-          body = b''.join(pem.splitlines()[1:-1])
-          if body not in blob.replace(b'\r\n', b'\n'):
+          import sys
+          pem = open('firmware/ota_signing_pubkey.pem', 'rb').read().strip()
+          blob = open('firmware/build/esp32-wol.bin', 'rb').read()
+          # EMBED_TXTFILES stores the PEM verbatim in .rodata, so the committed
+          # file appears byte for byte in the image.
+          if pem not in blob:
               sys.exit("::error::The embedded public key does not match ota_signing_pubkey.pem")
           print("embedded public key matches")
           PY
@@ -217,3 +228,16 @@ jobs:
           files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: ${{ steps.existing.outputs.generate == 'true' }}
+
+  # Chained explicitly rather than triggered by `release: published`: a release
+  # created with the default GITHUB_TOKEN does not start new workflow runs.
+  deploy-pages:
+    name: Deploy the webapp
+    needs: [verify-ci, release]
+    uses: ./.github/workflows/deploy-webapp.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      release_tag: ${{ needs.verify-ci.outputs.tag }}

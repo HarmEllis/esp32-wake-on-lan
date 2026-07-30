@@ -56,10 +56,15 @@ Any failure aborts the write, so a partially downloaded image is never bootable.
 
 A freshly installed image boots as `PENDING_VERIFY`. It confirms itself once the
 local subsystems are up — NVS, the LED, auth and button drivers, the WiFi
-supervisor and a readable app descriptor — and explicitly **not** on
-connectivity. An image that boots during an access point outage is still a
-healthy image; rolling it back because the network is down would be exactly
-wrong, and the firmware already restarts itself after fifteen minutes offline.
+supervisor, the OTA worker and a readable app descriptor — and explicitly **not**
+on connectivity. If any of those fail to start, the image stays unconfirmed and
+the bootloader rolls back on the next restart, which is what an image that broke
+the WiFi stack or the updater deserves.
+
+Connectivity is deliberately left out of that list. An image that boots during an
+access point outage is still a healthy image; rolling it back because the network
+is down would be exactly wrong, and the firmware already restarts itself after
+fifteen minutes offline.
 
 `/api/v1/ota/status` reports `pending_verify` and, separately,
 `network_validated`, so it is still visible whether the network has been proven

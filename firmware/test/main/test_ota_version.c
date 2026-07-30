@@ -9,6 +9,9 @@
 #include "unity.h"
 #include "ota_version.h"
 
+/* Defined in test_ota_signature.c. */
+void ota_signature_tests(void);
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -285,6 +288,8 @@ void app_main(void)
     RUN_TEST(test_scanner_rejects_an_overlong_value);
     RUN_TEST(test_scanner_reports_nothing_when_absent);
     RUN_TEST(test_scanner_output_is_still_validated);
+
+    ota_signature_tests();
 
     int failures = UNITY_END();
     /* Surface the result as a process exit code so the container command — and
