@@ -4,6 +4,7 @@
 #include "led.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
 #include "esp_vfs_dev.h"
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
@@ -200,8 +201,9 @@ static void handle_wifi_settings(const uint8_t *data, uint8_t len)
         return;
     }
 
-    /* Connect to WiFi */
-    err = wifi_init_sta();
+    /* Connect to WiFi. Blocking: the Improv handshake has to report the result
+     * and the device URL back to the client before we can finish. */
+    err = wifi_connect_blocking(45000);
     if (err == ESP_OK) {
         send_state(STATE_PROVISIONED);
 
@@ -231,11 +233,15 @@ static void handle_device_info(void)
     int pos = 0;
     data[pos++] = CMD_GET_DEVICE_INFO;
 
+    /* Version comes from the app descriptor, which ESP-IDF fills from
+     * `git describe`, so it always matches the tag the image was built from. */
+    const esp_app_desc_t *app = esp_app_get_description();
+
     const char *strings[] = {
-        "ESP32 WoL",    /* firmware name */
-        "1.0.0",        /* firmware version */
-        "ESP32",        /* hardware chip */
-        "esp32-wol",    /* device name */
+        "ESP32 WoL",                              /* firmware name */
+        (app && app->version[0]) ? app->version : "dev",
+        "ESP32",                                  /* hardware chip */
+        "esp32-wol",                              /* device name */
     };
 
     uint8_t total_len = 0;
